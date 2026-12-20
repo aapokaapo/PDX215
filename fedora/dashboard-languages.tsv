@@ -1,0 +1,194 @@
+fi	en	es	fr	de	pt	ru	zh	hi	ar
+Suomi	English	Español	Français	Deutsch	Português	Русский	简体中文	हिन्दी	العربية
+Kieli	Language	Idioma	Langue	Sprache	Idioma	Язык	语言	भाषा	اللغة
+Yleiskuva	Overview	Resumen	Aperçu	Übersicht	Resumo	Обзор	概览	सारांश	نظرة عامة
+Yhteydet	Network	Red	Réseau	Netzwerk	Rede	Сеть	网络	नेटवर्क	الشبكة
+Loki	Log	Registro	Journal	Protokoll	Registro	Журнал	日志	लॉग	السجل
+Anturit	Sensors	Sensores	Capteurs	Sensoren	Sensores	Датчики	传感器	सेंसर	المستشعرات
+Asetukset	Settings	Ajustes	Réglages	Optionen	Ajustes	Настройки	设置	सेटिंग्स	الإعدادات
+Sammuta näyttö	Turn screen off	Apagar pantalla	Éteindre l’écran	Display aus	Apagar tela	Выключать экран	关闭屏幕	स्क्रीन बंद करें	إطفاء الشاشة
+Himmennä ennen sammutusta	Dim before sleep	Atenuar antes de apagar	Atténuer avant la veille	Vorher dimmen	Escurecer antes de apagar	Затемнение перед сном	休眠前调暗	बंद होने से पहले मंद करें	التعتيم قبل الإطفاء
+Himmennetty kirkkaus	Dimmed brightness	Brillo atenuado	Luminosité réduite	Gedimmte Helligkeit	Brilho reduzido	Яркость при затемнении	调暗亮度	मंद चमक	سطوع التعتيم
+Virtasensorit	Power sensors	Sensores de energía	Capteurs de puissance	Stromsensoren	Sensores de energia	Питание	功率传感器	पावर सेंसर	مستشعرات الطاقة
+Lämpötilat	Temperatures	Temperaturas	Températures	Temperaturen	Temperaturas	Температуры	温度	तापमान	درجات الحرارة
+Liikesensorit	Motion sensors	Sensores de movimiento	Capteurs de mouvement	Bewegungssensoren	Sensores de movimento	Датчики движения	运动传感器	गति सेंसर	مستشعرات الحركة
+Asetusta ei voitu tallentaa	Could not save setting	Error al guardar	Échec de l’enregistrement	Speichern fehlgeschlagen	Erro ao salvar	Не удалось сохранить	无法保存设置	सेटिंग सहेजी नहीं गई	تعذر حفظ الإعداد
+Pois	Off	No	Non	Aus	Não	Выкл.	关	बंद	إيقاف
+On	On	Sí	Oui	Ein	Sim	Вкл.	开	चालू	تشغيل
+Off	Off	No	Non	Aus	Não	Выкл.	关	बंद	إيقاف
+Kirkkaus nyt	Brightness	Brillo	Luminosité	Helligkeit	Brilho	Яркость	当前亮度	चमक	السطوع
+Kirkkautta ei voitu muuttaa	Could not adjust brightness	Error al ajustar el brillo	Luminosité inchangée	Helligkeit unverändert	Erro ao ajustar o brilho	Не удалось изменить яркость	无法更改亮度	चमक नहीं बदली	تعذر تغيير السطوع
+‹  Takaisin	‹  Back	‹  Volver	‹  Retour	‹  Zurück	‹  Voltar	‹  Назад	‹  返回	‹  वापस	رجوع  ›
+Himmennys	Dimming	Atenuación	Veille	Dimmen	Brilho	Затемнение	调暗	मंद करना	التعتيم
+Oletukset	Defaults	Restablecer	Par défaut	Standard	Padrão	Сброс	默认	डिफ़ॉल्ट	افتراضي
+Toimettomuuden jälkeen	After inactivity	Tras inactividad	Après inactivité	Bei Inaktivität	Após inatividade	При бездействии	无操作后	निष्क्रिय रहने पर	بعد الخمول
+Näyttö pysyy päällä	Screen stays on	Pantalla activa	Écran toujours allumé	Display bleibt an	Tela sempre ligada	Экран не гаснет	屏幕常亮	स्क्रीन चालू रहेगी	تبقى الشاشة مضاءة
+Ei himmennystä	No dimming	Sin atenuar	Sans atténuation	Nicht dimmen	Sem reduzir	Без затемнения	不调暗	मंद नहीं होगा	بدون تعتيم
+Alkaa ajassa	Starts after	Comienza tras	Début après	Beginn nach	Começa após	Начало через	开始时间	इतने समय के बाद	يبدأ بعد
+Osuus nykyisestä kirkkaudesta	Share of current brightness	Porcentaje del brillo actual	Part de la luminosité actuelle	Anteil der Helligkeit	Percentual do brilho atual	Доля текущей яркости	当前亮度的百分比	वर्तमान चमक का प्रतिशत	نسبة السطوع الحالي
+Näytön suunta	Orientation	Orientación	Orientation	Ausrichtung	Orientação	Ориентация	屏幕方向	दिशा	اتجاه الشاشة
+Kierto myötäpäivään	Clockwise rotation	Giro horario	Sens horaire	Im Uhrzeigersinn	Sentido horário	По часовой стрелке	顺时针旋转	घड़ी की दिशा में	باتجاه عقارب الساعة
+Näkyvät sensoriryhmät	Visible sensor groups	Grupos visibles	Groupes visibles	Sichtbare Sensorgruppen	Grupos visíveis	Видимые группы датчиков	显示的传感器组	दिखने वाले सेंसर समूह	مجموعات المستشعرات الظاهرة
+Akun teho ja USB-tulo	Battery power and USB input	Batería y entrada USB	Batterie et entrée USB	Akku und USB-Eingang	Bateria e entrada USB	Аккумулятор и USB	电池功率和 USB 输入	बैटरी और USB इनपुट	طاقة البطارية ومدخل USB
+Laitteen lämpötila-anturit	Device temperatures	Temperaturas del equipo	Températures de l’appareil	Gerätetemperaturen	Temperaturas do aparelho	Температуры устройства	设备温度	डिवाइस का तापमान	حرارة الجهاز
+Liike, kompassi, läheisyys ja valo	Motion, compass, proximity and light	Movimiento, brújula, distancia y luz	Mouvement, boussole, proximité et lumière	Bewegung, Kompass, Nähe und Licht	Movimento, bússola, proximidade e luz	Движение, компас, близость и свет	运动、指南针、距离和光线	गति, कंपास, निकटता और प्रकाश	الحركة والبوصلة والقرب والضوء
+Himmennys ja sammutus	Dimming and screen timeout	Brillo y apagado	Veille et luminosité	Dimmen und Abschalten	Brilho e tempo de tela	Затемнение и тайм-аут	调暗和熄屏	चमक और स्क्रीन टाइमआउट	التعتيم ومهلة الشاشة
+Muutokset tallentuvat automaattisesti.	Changes are saved automatically.	Los cambios se guardan automáticamente.	Enregistrement automatique.	Änderungen werden automatisch gespeichert.	Alterações salvas automaticamente.	Изменения сохраняются автоматически.	更改将自动保存。	बदलाव अपने आप सहेजे जाते हैं।	تُحفظ التغييرات تلقائيًا.
+Akku	Battery	Batería	Batterie	Akku	Bateria	Батарея	电池	बैटरी	البطارية
+Suoritin	CPU	CPU	CPU	CPU	CPU	ЦП	处理器	सीपीयू	المعالج
+Muisti	Memory	Memoria	Mémoire	Speicher	Memória	Память	内存	मेमोरी	الذاكرة
+Levytila	Storage	Disco	Stockage	Laufwerk	Disco	Диск	存储	स्टोरेज	التخزين
+Verkko	Network	Red	Réseau	Netzwerk	Rede	Сеть	网络	नेटवर्क	الشبكة
+Yhteensä	Total	Total	Total	Gesamt	Total	Всего	总计	कुल	الإجمالي
+Nopein	Peak	Máx.	Max.	Maximum	Máx.	Макс.	峰值	अधिकतम	الأعلى
+Nopein ydin	Fastest core	Núcleo más rápido	Cœur le plus rapide	Schnellster Kern	Núcleo mais rápido	Быстрое ядро	最快核心	सबसे तेज़ कोर	أسرع نواة
+Käytössä	Used	En uso	Utilisé	Belegt	Em uso	Занято	已用	उपयोग में	مستخدم
+Kapasiteetti	Capacity	Capacidad	Capacité	Kapazität	Capacidade	Ёмкость	容量	क्षमता	السعة
+Saatavilla	Available	Disponible	Disponible	Verfügbar	Disponível	Доступно	可用	उपलब्ध	متاح
+Välimuisti	Cache	Caché	Cache	Cache	Cache	Кэш	缓存	कैश	ذاكرة مؤقتة
+Vapaana	Free	Libre	Libre	Frei	Livre	Свободно	可用	खाली	فارغ
+ydintä	cores	núcleos	cœurs	Kerne	núcleos	ядер	个核心	कोर	أنوية
+Kuormitus	Load	Carga	Charge	Last	Carga	Нагрузка	负载	लोड	الحمل
+Taajuus nyt / enimmäistaajuus	Current / maximum frequency	Frecuencia actual / máxima	Fréquence actuelle / maximale	Aktueller / maximaler Takt	Frequência atual / máxima	Текущая / предельная частота	当前频率 / 最高频率	वर्तमान / अधिकतम आवृत्ति	التردد الحالي / الأقصى
+Lataustauko · varausraja saavutettu	Charging paused · limit reached	Carga en pausa · límite alcanzado	Charge en pause · seuil atteint	Ladepause · Limit erreicht	Carga pausada · limite atingido	Зарядка на паузе · достигнут предел	已达到上限，暂停充电	सीमा पूरी हुई · चार्ज रुका	توقف الشحن لبلوغ الحد
+Latautuu	Charging	Cargando	En charge	Lädt	Carregando	Зарядка	充电中	चार्ज हो रहा है	جارٍ الشحن
+Purkautuu	Discharging	Descargando	Décharge	Entlädt	Descarregando	Разрядка	放电中	डिस्चार्ज	تفريغ البطارية
+Ei latausta	Not charging	Sin carga	Pas de charge	Lädt nicht	Sem carga	Не заряжается	未充电	चार्ज नहीं हो रहा	لا يتم الشحن
+Grafiikka	GPU	GPU	GPU	GPU	GPU	ГП	图形处理器	जीपीयू	الرسوميات
+Modeemipiiri	Modem	Módem	Modem	Modem	Modem	Модем	调制解调器	मॉडेम	المودم
+Kamerapiiri	Camera	Cámara	Caméra	Kamera	Câmera	Камера	相机	कैमरा	الكاميرا
+Video	Video	Vídeo	Vidéo	Video	Vídeo	Видео	视频	वीडियो	الفيديو
+Virranhallinta	Power	Energía	Puissance	Energie	Energia	Питание	电源	पावर	الطاقة
+CPU-klusterit	CPU clusters	Grupos CPU	Groupes CPU	CPU-Cluster	Grupos CPU	Кластеры ЦП	处理器集群	सीपीयू समूह	مجموعات المعالج
+Termistori	Thermistor	Termistor	Thermistance	Thermistor	Termistor	Термистор	热敏电阻	थर्मिस्टर	مقاومة حرارية
+USB-lämpötila	USB temp.	Temp. USB	Temp. USB	USB-Temp.	Temp. USB	Темп. USB	USB 温度	USB तापमान	حرارة USB
+Akun teho	Battery power	Potencia de batería	Puissance batterie	Akkuleistung	Potência da bateria	Мощность батареи	电池功率	बैटरी पावर	طاقة البطارية
+USB-tulo	USB input	Entrada USB	Entrée USB	USB-Eingang	Entrada USB	Вход USB	USB 输入	USB इनपुट	مدخل USB
+Ei mittausta	No reading	Sin lectura	Aucune mesure	Kein Messwert	Sem leitura	Нет данных	无读数	रीडिंग नहीं	لا توجد قراءة
+Epäluotettava lukema	Unreliable reading	Lectura dudosa	Mesure incertaine	Unsicherer Messwert	Leitura incerta	Неточное значение	读数不可靠	अविश्वसनीय रीडिंग	قراءة غير موثوقة
+Valaistus	Light	Luz	Lumière	Licht	Luz	Свет	光线	प्रकाश	الضوء
+Lähitunnistin	Proximity	Proximidad	Proximité	Näherung	Proximidade	Приближение	距离	निकटता	القرب
+Kiihtyvyys	Acceleration	Aceleración	Accélération	Beschleunigung	Aceleração	Ускорение	加速度	त्वरण	التسارع
+Gyroskooppi	Gyroscope	Giroscopio	Gyroscope	Gyroskop	Giroscópio	Гироскоп	陀螺仪	जाइरोस्कोप	الجيروسكوب
+Magneettikenttä	Magnetic field	Campo magnético	Champ magnétique	Magnetfeld	Campo magnético	Магнитное поле	磁场	चुंबकीय क्षेत्र	المجال المغناطيسي
+Kompassi	Compass	Brújula	Boussole	Kompass	Bússola	Компас	指南针	कंपास	البوصلة
+Lähellä	Near	Cerca	Proche	Nah	Perto	Близко	近	पास	قريب
+Kaukana	Far	Lejos	Loin	Fern	Longe	Далеко	远	दूर	بعيد
+Ympäristön valo	Ambient light	Luz ambiental	Lumière ambiante	Umgebungslicht	Luz ambiente	Внешний свет	环境光	परिवेश प्रकाश	الإضاءة المحيطة
+Suunta-arvio	Estimated heading	Rumbo estimado	Cap estimé	Richtung	Direção estimada	Направление	估计方向	अनुमानित दिशा	الاتجاه التقريبي
+Odotetaan mittausta	Waiting for data	Esperando datos	En attente de mesure	Warte auf Daten	Aguardando dados	Ожидание данных	等待读数	डेटा की प्रतीक्षा	بانتظار البيانات
+SLPI ei käynnissä	SLPI is offline	SLPI inactivo	SLPI inactif	SLPI inaktiv	SLPI inativo	SLPI отключён	SLPI 未运行	SLPI बंद है	SLPI متوقف
+Pohjoinen	North	Norte	Nord	Nord	Norte	Север	北	उत्तर	الشمال
+Ryhmän korkein lukema	Highest sensor reading	Valor más alto	Valeur maximale	Höchster Messwert	Leitura máxima	Максимум группы	最高读数	सबसे अधिक रीडिंग	أعلى قراءة
+Maks.	Max.	Máx.	Max.	Max.	Máx.	Макс.	最大	अधिकतम	الأقصى
+Verkkoliitännät	Interfaces	Interfaces	Interfaces	Anschlüsse	Interfaces	Интерфейсы	网络接口	इंटरफ़ेस	واجهات الشبكة
+Mobiilidata	Mobile data	Datos móviles	Données mobiles	Mobile Daten	Dados móveis	Моб. данные	移动数据	मोबाइल डेटा	بيانات الجوال
+Mobiili	Mobile	Móvil	Mobile	Mobil	Móvel	Сотовая	移动	मोबाइल	الجوال
+Yhdistetty	Connected	Conectado	Connecté	Verbunden	Conectado	Подключено	已连接	जुड़ा हुआ	متصل
+Ei yhteyttä	Offline	Sin conexión	Hors ligne	Offline	Offline	Не в сети	离线	ऑफ़लाइन	غير متصل
+Katkaistu	Disconnected	Desconectado	Déconnecté	Getrennt	Desconectado	Отключено	已断开	डिस्कनेक्ट किया	انقطع الاتصال
+Katkaise	Disconnect	Desconectar	Déconnecter	Trennen	Desconectar	Отключить	断开	डिस्कनेक्ट	قطع الاتصال
+Yhdistä	Connect	Conectar	Connecter	Verbinden	Conectar	Подключить	连接	कनेक्ट	اتصال
+Katkaistaanko	Disconnect	Desconectar	Déconnecter	Trennen	Desconectar	Отключить	断开连接	डिस्कनेक्ट करें	قطع اتصال
+Yhdistetäänkö	Connect to	Conectar a	Connexion à	Verbinden mit	Conectar a	Подключить	连接到	कनेक्ट करें	الاتصال بـ
+Liitännän tila muuttui	Interface state changed	Estado de interfaz cambiado	État modifié	Status geändert	Estado alterado	Статус изменился	接口状态已更改	इंटरफ़ेस स्थिति बदली	تغيرت حالة الواجهة
+Odotetaan verkkoa…	Waiting for network…	Esperando red…	Attente du réseau…	Warte auf Netzwerk…	Aguardando rede…	Ожидание сети…	等待网络…	नेटवर्क की प्रतीक्षा…	بانتظار الشبكة…
+NetworkManager ei vastaa	NetworkManager is not responding	NetworkManager no responde	NetworkManager ne répond pas	NetworkManager antwortet nicht	NetworkManager não responde	NetworkManager не отвечает	NetworkManager 无响应	NetworkManager उत्तर नहीं दे रहा	لا يستجيب NetworkManager
+Toiminto epäonnistui	Action failed	Error de operación	Échec de l’action	Vorgang fehlgeschlagen	Ação falhou	Ошибка операции	操作失败	कार्रवाई विफल	فشلت العملية
+Linkkinopeus	Link speed	Velocidad	Débit du lien	Linkrate	Velocidade	Скорость	链路速度	लिंक की गति	سرعة الرابط
+Vaihtelee	Variable	Variable	Variable	Variabel	Variável	Переменная	可变	परिवर्तनशील	متغيرة
+Virtuaalinen	Virtual	Virtual	Virtuel	Virtuell	Virtual	Виртуальный	虚拟	वर्चुअल	افتراضي
+Ei tiedossa	Unknown	Desconocida	Inconnu	Unbekannt	Desconhecido	Неизвестно	未知	अज्ञात	غير معروف
+Wi-Fi ei yhdistetty	Wi-Fi disconnected	Wi-Fi desconectado	Wi-Fi déconnecté	WLAN getrennt	Wi-Fi desconectado	Wi-Fi отключён	Wi-Fi 未连接	वाई-फ़ाई कनेक्ट नहीं है	واي فاي غير متصل
+Ei verkkoliitäntöjä	No network interfaces	Sin interfaces	Aucune interface	Keine Schnittstellen	Sem interfaces	Нет интерфейсов	无网络接口	कोई इंटरफ़ेस नहीं	لا توجد واجهات
+USB-hallinta	USB control	Control USB	Gestion USB	USB-Steuerung	Controle USB	Управление USB	USB 管理	USB नियंत्रण	تحكم USB
+Odota…	Wait…	Espera…	Patientez…	Warten…	Aguarde…	Подождите…	请稍候…	प्रतीक्षा…	انتظر…
+Ei hallittavissa	Unmanaged	No gestionada	Non géré	Unverwaltet	Não gerenciada	Без управления	未托管	अप्रबंधित	غير مُدار
+Liikenne	Traffic	Tráfico	Trafic	Datenverkehr	Tráfego	Трафик	流量	ट्रैफ़िक	حركة البيانات
+Verkkoyhteys	Network connection	Conexión de red	Connexion réseau	Netzwerkverbindung	Conexão de rede	Подключение к сети	网络连接	नेटवर्क कनेक्शन	اتصال الشبكة
+Myös tämän liitännän SSH- ja Cockpit-yhteydet katkeavat.	SSH and Cockpit on this interface will disconnect.	Se cerrarán SSH y Cockpit en esta interfaz.	SSH et Cockpit seront déconnectés sur cette interface.	SSH und Cockpit werden hier ebenfalls getrennt.	SSH e Cockpit serão desconectados nesta interface.	SSH и Cockpit на этом интерфейсе отключатся.	此接口上的 SSH 和 Cockpit 连接也将断开。	इस इंटरफ़ेस पर SSH और Cockpit भी बंद होंगे।	سينقطع أيضًا اتصال SSH وCockpit عبر هذه الواجهة.
+NetworkManager valitsee liitännälle sopivan yhteyden.	NetworkManager will choose a connection.	NetworkManager elegirá una conexión.	NetworkManager choisira une connexion.	NetworkManager wählt eine Verbindung.	NetworkManager escolherá uma conexão.	NetworkManager выберет подключение.	NetworkManager 将选择连接。	NetworkManager एक कनेक्शन चुनेगा।	سيختار NetworkManager اتصالاً.
+Peruuta	Cancel	Cancelar	Annuler	Abbrechen	Cancelar	Отмена	取消	रद्द करें	إلغاء
+Podeja	Pods	Pods	Pods	Pods	Pods	Поды	Pod 数	पॉड	مجموعات
+Kontteja	Containers	Contenedores	Conteneurs	Container	Contêineres	Контейнеры	容器	कंटेनर	حاويات
+Kontti	Container	Contenedor	Conteneur	Container	Contêiner	Контейнер	容器	कंटेनर	حاوية
+Podi	Pod	Pod	Pod	Pod	Pod	Под	Pod	पॉड	مجموعة
+Ryhmä	Group	Grupo	Groupe	Gruppe	Grupo	Группа	组	समूह	مجموعة
+Itsenäiset kontit	Standalone containers	Contenedores sueltos	Conteneurs isolés	Einzelne Container	Contêineres avulsos	Отдельные контейнеры	独立容器	अलग कंटेनर	حاويات مستقلة
+Käynnissä	Running	En marcha	Actif	Aktiv	Em execução	Работает	运行中	चल रहा है	قيد التشغيل
+Pysäytetty	Stopped	Detenido	Arrêté	Gestoppt	Parado	Остановлен	已停止	रुका हुआ	متوقف
+Päättynyt	Exited	Finalizado	Terminé	Beendet	Encerrado	Завершён	已退出	समाप्त	انتهى
+Tauolla	Paused	En pausa	En pause	Pausiert	Pausado	Приостановлен	已暂停	विराम	مؤقتًا
+Luotu	Created	Creado	Créé	Erstellt	Criado	Создан	已创建	बनाया गया	تم الإنشاء
+Käynnistyy	Starting	Iniciando	Démarrage	Startet	Iniciando	Запуск	启动中	शुरू हो रहा है	بدء التشغيل
+Osittainen	Partial	Parcial	Partiel	Teilweise	Parcial	Частично	部分运行	आंशिक	جزئي
+Sammunut	Dead	Inactivo	Inactif	Inaktiv	Inativo	Неактивен	已终止	निष्क्रिय	غير نشط
+Tuntematon	Unknown	Desconocido	Inconnu	Unbekannt	Desconhecido	Неизвестно	未知	अज्ञात	مجهول
+Käynnistetään…	Restarting…	Reiniciando…	Redémarrage…	Neustart…	Reiniciando…	Перезапуск…	重启中…	पुनः शुरू…	إعادة التشغيل…
+Käynnistetäänkö kontti uudelleen?	Restart container?	¿Reiniciar contenedor?	Redémarrer le conteneur ?	Container neu starten?	Reiniciar contêiner?	Перезапустить контейнер?	重启容器？	कंटेनर फिर शुरू करें?	إعادة تشغيل الحاوية؟
+Palvelu katkeaa hetkeksi.	Service will stop briefly.	El servicio se detendrá un momento.	Le service sera brièvement interrompu.	Der Dienst wird kurz unterbrochen.	O serviço será interrompido por instantes.	Сервис ненадолго остановится.	服务将短暂中断。	सेवा थोड़ी देर रुकेगी।	ستتوقف الخدمة لفترة قصيرة.
+Myös siitä riippuvat palvelut voivat pysähtyä.	Dependent services may also stop.	También pueden parar otros servicios.	Les services liés peuvent aussi s’arrêter.	Andere Dienste können ebenfalls anhalten.	Serviços dependentes também podem parar.	Связанные службы тоже могут остановиться.	依赖此服务的其他服务也可能停止。	संबंधित सेवाएँ भी रुक सकती हैं।	قد تتوقف الخدمات التابعة أيضًا.
+Käynnistä uudelleen	Restart	Reiniciar	Redémarrer	Neu starten	Reiniciar	Перезапуск	重启	फिर शुरू करें	إعادة التشغيل
+Käynnistys epäonnistui	Restart failed	Error al reiniciar	Échec du redémarrage	Neustart fehlgeschlagen	Erro ao reiniciar	Ошибка перезапуска	重启失败	पुनः आरंभ विफल	فشلت إعادة التشغيل
+Kontti vaihtui, yritä uudelleen	Container changed. Try again.	El contenedor cambió. Reintenta.	Conteneur modifié. Réessayez.	Container geändert. Erneut versuchen.	Contêiner alterado. Tente novamente.	Контейнер изменился. Повторите.	容器已更改，请重试。	कंटेनर बदला। फिर प्रयास करें।	تغيرت الحاوية. أعد المحاولة.
+Käynnistetty uudelleen	Restarted	Reiniciado	Redémarré	Neu gestartet	Reiniciado	Перезапущен	已重启	फिर से शुरू हुआ	أعيد التشغيل
+Aikakatkaisu, tarkista tila	Timed out. Check status.	Tiempo agotado. Comprueba el estado.	Délai dépassé. Vérifiez l’état.	Zeitüberschreitung. Status prüfen.	Tempo esgotado. Verifique o estado.	Время истекло. Проверьте статус.	已超时，请检查状态。	समय समाप्त। स्थिति जाँचें।	انتهت المهلة. تحقق من الحالة.
+Kontti ei ole enää saatavilla	Container unavailable	Contenedor no disponible	Conteneur indisponible	Container nicht verfügbar	Contêiner indisponível	Контейнер недоступен	容器不可用	कंटेनर उपलब्ध नहीं	الحاوية غير متاحة
+Luetaan lokia…	Loading log…	Cargando registro…	Lecture du journal…	Lade Protokoll…	Carregando registro…	Загрузка журнала…	正在读取日志…	लॉग लोड हो रहा है…	تحميل السجل…
+Kontin lokia ei voitu lukea	Cannot read container log	No se puede leer el registro	Journal du conteneur inaccessible	Protokoll nicht lesbar	Erro ao ler o registro	Журнал недоступен	无法读取容器日志	लॉग पढ़ना विफल	تعذرت قراءة سجل الحاوية
+Kontin loki on tyhjä	Container log is empty	Registro vacío	Journal vide	Protokoll ist leer	Registro vazio	Журнал пуст	容器日志为空	लॉग खाली है	السجل فارغ
+Uusimmat	Latest	Recientes	Récents	Neueste	Recentes	Последние	最新	नवीनतम	الأحدث
+●  Seuranta	●  Live	●  En vivo	●  Direct	●  Live	●  Ao vivo	●  Онлайн	●  实时	●  लाइव	●  مباشر
+Uusin ensin	Latest first	Más reciente	Plus récents	Neueste zuerst	Recentes primeiro	Новые сверху	最新在前	नवीनतम पहले	الأحدث أولاً
++ lataus   /   − purku	+ charge   /   − drain	+ carga   /   − descarga	+ charge   /   − décharge	+ Laden   /   − Entladen	+ carga   /   − descarga	+ заряд   /   − разряд	+ 充电   /   − 放电	+ चार्ज   /   − खपत	+ شحن   /   − تفريغ
+Nykyinen käynnistys  ·  uusin ensin	Current boot  ·  latest first	Arranque actual  ·  recientes	Démarrage actuel  ·  récents	Aktueller Start  ·  neueste zuerst	Inicialização atual  ·  recentes	Текущая загрузка  ·  новые сверху	本次启动  ·  最新在前	वर्तमान बूट  ·  नवीनतम पहले	الإقلاع الحالي  ·  الأحدث أولاً
+Liike 100 ms	Motion 100 ms	Movimiento 100 ms	Mouvement 100 ms	Bewegung 100 ms	Movimento 100 ms	Движение 100 мс	运动 100 毫秒	गति 100 ms	الحركة 100 مللي ثانية
+Podman ei vastaa	Podman is not responding	Podman no responde	Podman ne répond pas	Podman antwortet nicht	Podman não responde	Podman не отвечает	Podman 无响应	Podman उत्तर नहीं दे रहा	لا يستجيب Podman
+Ei podeja tai kontteja	No pods or containers	Sin pods ni contenedores	Aucun pod ni conteneur	Keine Pods oder Container	Sem pods ou contêineres	Нет подов или контейнеров	无 Pod 或容器	कोई पॉड या कंटेनर नहीं	لا توجد حاويات أو مجموعات
+Ei tapahtumia	No events	Sin eventos	Aucun événement	Keine Ereignisse	Sem eventos	Нет событий	无事件	कोई ईवेंट नहीं	لا أحداث
+Kaikki sensoriryhmät on piilotettu	All sensor groups are hidden	Todos los grupos están ocultos	Tous les groupes sont masqués	Alle Sensorgruppen ausgeblendet	Todos os grupos estão ocultos	Все группы скрыты	所有传感器组已隐藏	सभी समूह छिपे हैं	جميع المجموعات مخفية
+Avaa asetukset	Open settings	Abrir ajustes	Réglages	Einstellungen	Abrir ajustes	Настройки	打开设置	सेटिंग्स खोलें	فتح الإعدادات
+Poistui	Removed	Eliminado	Supprimé	Entfernt	Removido	Удалено	已移除	हटाया गया	تمت الإزالة
+Kojelauta	Dashboard	Panel	Tableau de bord	Übersicht	Painel	Панель	仪表盘	डैशबोर्ड	لوحة المعلومات
+Kojelauta käynnistyi	Dashboard started	Panel iniciado	Tableau de bord lancé	Übersicht gestartet	Painel iniciado	Панель запущена	仪表盘已启动	डैशबोर्ड शुरू हुआ	بدأت لوحة المعلومات
+Näyttö	Display	Pantalla	Écran	Display	Tela	Экран	屏幕	स्क्रीन	الشاشة
+Sammutettu	Off	Apagada	Éteint	Aus	Desligada	Выключен	已关闭	बंद	مطفأة
+Mittareiden lukeminen epäonnistui	Could not read metrics	Error de lectura	Mesures indisponibles	Messwerte nicht verfügbar	Erro ao ler métricas	Ошибка чтения данных	无法读取指标	रीडिंग विफल	تعذرت قراءة القياسات
+Poista	Delete	Borrar	Effacer	Löschen	Apagar	Стереть	删除	हटाएँ	حذف
+Avaa	Unlock	Abrir	Ouvrir	Öffnen	Abrir	Открыть	解锁	खोलें	فتح
+Tarkistetaan…	Checking…	Verificando…	Vérification…	Prüfung…	Verificando…	Проверка…	正在检查…	जाँच जारी…	جارٍ التحقق…
+SIM1 on jo avattu.	SIM1 is already unlocked.	SIM1 ya está desbloqueada.	SIM1 déjà déverrouillée.	SIM1 ist bereits entsperrt.	SIM1 já desbloqueado.	SIM1 уже разблокирована.	SIM1 已解锁。	SIM1 पहले से खुला है।	تم فتح SIM1 بالفعل.
+SIM1 avattu. Verkkoa haetaan.	SIM1 unlocked. Finding network.	SIM1 abierta. Buscando red.	SIM1 déverrouillée. Recherche réseau.	SIM1 entsperrt. Netzsuche läuft.	SIM1 liberado. Buscando rede.	SIM1 разблокирована. Поиск сети.	SIM1 已解锁，正在搜索网络。	SIM1 खुला। नेटवर्क खोज रहे हैं।	تم فتح SIM1. جارٍ البحث عن شبكة.
+Väärä PIN. Jäljellä 2 yritystä.	Wrong PIN. 2 attempts left.	PIN incorrecto. Quedan 2 intentos.	PIN incorrect. Il reste 2 essais.	PIN falsch. Noch 2 Versuche.	PIN errado. Restam 2 tentativas.	Неверный PIN. Осталось 2 попытки.	PIN 错误，还可尝试 2 次。	गलत पिन। 2 प्रयास शेष।	رمز خاطئ. بقيت محاولتان.
+Väärä PIN. Viimeinen yritys suojattu.	Wrong PIN. Last attempt blocked.	PIN erróneo. Último intento bloqueado.	PIN erroné. Dernier essai bloqué.	PIN falsch. Letzter Versuch gesperrt.	PIN errado. Última tentativa bloqueada.	Неверный PIN. Ввод заблокирован.	PIN 错误，已保护最后一次尝试。	गलत पिन। अंतिम प्रयास रोका गया।	رمز خاطئ. مُنعت المحاولة الأخيرة.
+Viimeinen yritys suojattu.	Last attempt blocked.	Último intento bloqueado.	Dernier essai bloqué.	Letzter Versuch gesperrt.	Última tentativa bloqueada.	Последняя попытка недоступна.	已保护最后一次尝试。	अंतिम प्रयास रोका गया।	مُنعت المحاولة الأخيرة.
+PIN lukittu. Tarkista PUK.	PIN locked. Check PUK.	PIN bloqueado. Verifica el PUK.	PIN bloqué. Vérifiez le PUK.	PIN gesperrt. PUK prüfen.	PIN bloqueado. Verifique o PUK.	PIN заблокирован. Проверьте PUK.	PIN 已锁定，请检查 PUK。	पिन बंद है। PUK जाँचें।	تم قفل الرمز. تحقق من PUK.
+SIM1 ei ole valmis.	SIM1 is not ready.	SIM1 no está lista.	SIM1 indisponible.	SIM1 nicht bereit.	SIM1 indisponível.	SIM1 не готова.	SIM1 尚未就绪。	SIM1 तैयार नहीं है।	SIM1 غير جاهزة.
+Tila epäselvä. Tarkista SIM1 uudelleen.	Unknown state. Check SIM1 again.	Estado incierto. Revisa SIM1.	État inconnu. Revérifiez SIM1.	Status unklar. SIM1 erneut prüfen.	Estado incerto. Verifique o SIM1.	Проверьте SIM1 ещё раз.	状态未知，请重新检查 SIM1。	स्थिति अज्ञात। SIM1 फिर जाँचें।	الحالة مجهولة. تحقق من SIM1 مجددًا.
+Sulje ikkuna ruksista.	Tap × to close.	Pulsa × para cerrar.	Touchez × pour fermer.	Mit × schließen.	Toque em × para fechar.	Нажмите × для закрытия.	点按 × 关闭。	बंद करने के लिए × दबाएँ।	اضغط × للإغلاق.
+Yrityksiä jäljellä	Attempts left	Intentos restantes	Essais restants	Verbleibende Versuche	Tentativas restantes	Осталось попыток	剩余尝试次数	शेष प्रयास	المحاولات المتبقية
+4–8 numeroa	4–8 digits	4–8 dígitos	4 à 8 chiffres	4–8 Ziffern	4–8 dígitos	4–8 цифр	4–8 位数字	4–8 अंक	٤–٨ أرقام
+Koodia ei tallenneta.	The PIN is never saved.	No se guarda el PIN.	Le PIN n’est pas enregistré.	Die PIN wird nicht gespeichert.	O PIN não é salvo.	PIN не сохраняется.	不会保存 PIN。	पिन सहेजा नहीं जाता।	لن يُحفظ الرمز.
+Sulje ruksista peruaksesi.	Tap × to cancel.	Pulsa × para cancelar.	Touchez × pour annuler.	Mit × abbrechen.	Toque em × para cancelar.	Нажмите × для отмены.	点按 × 取消。	रद्द करने के लिए × दबाएँ।	اضغط × للإلغاء.
+Hetkinen…	Please wait…	Espera…	Patientez…	Bitte warten…	Aguarde…	Подождите…	请稍候…	कृपया प्रतीक्षा करें…	يرجى الانتظار…
+Wi-Fi-toiminto epäonnistui	Wi-Fi action failed	Error de Wi-Fi	Échec Wi-Fi	WLAN-Fehler	Falha de Wi-Fi	Ошибка Wi-Fi	Wi-Fi 操作失败	वाई-फ़ाई कार्रवाई विफल	فشلت عملية واي فاي
+Käynnistetäänkö tukiasema?	Start hotspot?	¿Activar punto de acceso?	Activer le point d’accès ?	Hotspot starten?	Ativar ponto de acesso?	Включить точку доступа?	开启热点？	हॉटस्पॉट शुरू करें?	تشغيل نقطة الاتصال؟
+Xperia katkaisee nykyisen Wi-Fi-yhteyden.	Xperia will disconnect from Wi-Fi.	Xperia se desconectará del Wi-Fi.	Xperia se déconnectera du Wi-Fi.	Xperia trennt die WLAN-Verbindung.	O Xperia se desconectará do Wi-Fi.	Xperia отключится от Wi-Fi.	Xperia 将断开当前 Wi-Fi。	Xperia वाई-फ़ाई से डिस्कनेक्ट होगा।	سينقطع اتصال Xperia بشبكة واي فاي.
+Internetin jakamiseen tarvitaan Ethernet tai mobiilidata.	Sharing requires Ethernet or mobile data.	Para compartir se necesita Ethernet o datos móviles.	Le partage nécessite Ethernet ou les données mobiles.	Für Internet ist Ethernet oder Mobilfunk nötig.	Compartilhar requer Ethernet ou dados móveis.	Нужен Ethernet или мобильный интернет.	共享上网需要以太网或移动数据。	साझा करने के लिए ईथरनेट या मोबाइल डेटा चाहिए।	تتطلب المشاركة إيثرنت أو بيانات الجوال.
+Mobiilidatasta voi aiheutua maksuja. Jaa vain luotetuille.	Data charges may apply. Share only with people you trust.	Puede haber cargos. Comparte solo con gente de confianza.	Frais possibles. Partagez seulement avec vos proches.	Kosten möglich. Nur mit vertrauten Personen teilen.	Pode haver custos. Compartilhe só com quem confia.	Возможна плата. Делитесь только с теми, кому доверяете.	可能产生流量费。仅与信任的人共享。	डेटा शुल्क लग सकता है। केवल विश्वसनीय लोगों से साझा करें।	قد تطبق رسوم. شارك فقط مع من تثق بهم.
+Käynnistä AP	Start AP	Activar AP	Activer AP	AP starten	Ativar AP	Включить	开启	चालू करें	تشغيل
+QR-koodia ei saatavilla	QR code unavailable	QR no disponible	QR indisponible	QR-Code nicht verfügbar	QR indisponível	QR-код недоступен	二维码不可用	QR कोड उपलब्ध नहीं	رمز QR غير متاح
+Tarvitaan WPA-salasana.	A WPA password is required.	Se necesita la clave WPA.	Mot de passe WPA requis.	WPA-Passwort erforderlich.	Senha WPA necessária.	Нужен пароль WPA.	需要 WPA 密码。	WPA पासवर्ड चाहिए।	كلمة مرور WPA مطلوبة.
+Xperian tukiasema	Xperia hotspot	Punto de acceso Xperia	Point d’accès Xperia	Xperia-Hotspot	Hotspot Xperia	Точка доступа Xperia	Xperia 热点	Xperia हॉटस्पॉट	نقطة اتصال Xperia
+Jaa Wi-Fi	Share Wi-Fi	Compartir Wi-Fi	Partager le Wi-Fi	WLAN teilen	Compartilhar Wi-Fi	Поделиться Wi-Fi	共享 Wi-Fi	वाई-फ़ाई साझा करें	مشاركة واي فاي
+Skannaa liittyäksesi verkkoon.	Scan to join the network.	Escanea para conectarte.	Scannez pour vous connecter.	Zum Verbinden scannen.	Escaneie para conectar.	Сканируйте для подключения.	扫码连接网络。	जुड़ने के लिए स्कैन करें।	امسح الرمز للاتصال.
+Koodi sisältää salasanan.	The code contains the password.	El código contiene la clave.	Le code contient le mot de passe.	Der Code enthält das Passwort.	O código contém a senha.	Код содержит пароль.	二维码包含密码。	कोड में पासवर्ड है।	يحتوي الرمز على كلمة المرور.
+Sulje tukiasema	Stop hotspot	Desactivar punto de acceso	Désactiver le partage	Hotspot beenden	Desativar hotspot	Выключить точку доступа	关闭热点	हॉटस्पॉट बंद करें	إيقاف نقطة الاتصال
+Käynnistä tukiasema	Start hotspot	Activar punto de acceso	Activer le partage	Hotspot starten	Ativar hotspot	Включить точку доступа	开启热点	हॉटस्पॉट शुरू करें	تشغيل نقطة الاتصال
+Latausraja	Charge limit	Límite de carga	Limite de charge	Ladelimit	Limite de carga	Лимит зарядки	充电上限	चार्ज सीमा	حد الشحن
+Lataus jatkuu	Charging resumes	La carga se reanuda	Reprise de la charge	Laden ab	Retomar a carga	Возобновление зарядки	恢复充电	चार्ज फिर शुरू	استئناف الشحن
+Varoitus	Warning	Advertencia	Avertissement	Warnung	Aviso	Внимание	警告	चेतावनी	تحذير
+Pitkä aika yli 80 %:ssa voi nopeuttaa akun kulumista.	Keeping the battery above 80% for long periods can shorten its lifespan.	Mantener la carga por encima del 80 % mucho tiempo puede acortar la vida útil.	Une charge prolongée au-dessus de 80 % peut accélérer l’usure.	Lange Zeit über 80 % kann den Akku schneller altern lassen.	Manter a carga acima de 80% por muito tempo pode reduzir a vida útil.	Долгий заряд выше 80 % может ускорить износ аккумулятора.	长时间保持在 80% 以上可能会加速电池老化。	लंबे समय तक 80% से अधिक चार्ज रहने पर बैटरी जल्दी खराब हो सकती है।	قد يؤدي بقاء الشحن فوق 80٪ لفترة طويلة إلى تقصير عمر البطارية.
+Oletus 80 %	Default 80%	Por defecto 80 %	Par défaut 80 %	Standard 80 %	Padrão 80%	По умолчанию 80 %	默认 80%	डिफ़ॉल्ट 80%	الافتراضي 80٪
+Tallenna	Save	Guardar	Enregistrer	Speichern	Salvar	Сохранить	保存	सहेजें	حفظ
+Vahvista rajan nosto	Confirm increase	Confirmar aumento	Confirmer la hausse	Erhöhung bestätigen	Confirmar aumento	Подтвердить повышение	确认提高上限	वृद्धि की पुष्टि करें	تأكيد الزيادة

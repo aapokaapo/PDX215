@@ -1,0 +1,6 @@
+[Unit]
+Description=Watch for Xperia power key shutdown request
+ConditionPathExists=/sys/firmware/devicetree/base/soc@0/usb@a600000
+
+[Path]
+PathExists=/run/pdx-poweroff

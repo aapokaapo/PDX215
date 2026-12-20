@@ -1,0 +1,296 @@
+diff --git a/drivers/usb/typec/ucsi/psy.c b/drivers/usb/typec/ucsi/psy.c
+--- a/drivers/usb/typec/ucsi/psy.c
++++ b/drivers/usb/typec/ucsi/psy.c
+@@ -149,7 +149,8 @@
+ 	switch (UCSI_CONSTAT(con, PWR_OPMODE)) {
+ 	case UCSI_CONSTAT_PWR_OPMODE_PD:
+ 		index = rdo_index(con->rdo);
+-		if (index > 0) {
++		if (index > 0 && index <= con->num_pdos &&
++		    index <= ARRAY_SIZE(con->src_pdos)) {
+ 			pdo = con->src_pdos[index - 1];
+ 			val->intval = pdo_fixed_voltage(pdo) * 1000;
+ 		} else {
+diff --git a/drivers/usb/typec/ucsi/ucsi.c b/drivers/usb/typec/ucsi/ucsi.c
+--- a/drivers/usb/typec/ucsi/ucsi.c
++++ b/drivers/usb/typec/ucsi/ucsi.c
+@@ -7,6 +7,8 @@
+  */
+ 
+ #include <linux/completion.h>
++#include <linux/debugfs.h>
++#include <linux/of.h>
+ #include <linux/property.h>
+ #include <linux/device.h>
+ #include <linux/module.h>
+@@ -880,7 +882,7 @@
+ 	if (ret < 0 && ret != -ETIMEDOUT)
+ 		dev_err(ucsi->dev, "UCSI_GET_PDOS failed (%d)\n", ret);
+ 
+-	if (ret > len) {
++	if (ret > len || (ret >= 0 && ret % sizeof(u32))) {
+ 		dev_err(ucsi->dev,
+ 			"PPM returned %d bytes of PDOs, but only %d were requested\n",
+ 			ret, len);
+@@ -1485,6 +1487,12 @@
+ 	change = UCSI_CONSTAT(con, CHANGE);
+ 	role = UCSI_CONSTAT(con, PWR_DIR);
+ 
++	/* Publish the new RDO before power_supply observes the new role. */
++	if (of_machine_is_compatible("sony,pdx215-generic"))
++		con->rdo = UCSI_CONSTAT(con, CONNECTED) &&
++			   UCSI_CONSTAT(con, PWR_OPMODE) == UCSI_CONSTAT_PWR_OPMODE_PD ?
++			   UCSI_CONSTAT(con, RDO) : 0;
++
+ 	if ((change & UCSI_CONSTAT_POWER_DIR_CHANGE) && role != prev_role) {
+ 		typec_set_pwr_role(con->port, role);
+ 
+@@ -1507,13 +1515,18 @@
+ 
+ 		if (UCSI_CONSTAT(con, CONNECTED)) {
+ 			ucsi_register_partner(con);
+-			ucsi_partner_task(con, ucsi_check_connection, 1, HZ);
++			/* Sagami uses connector notifications after attach. */
++			if (!of_machine_is_compatible("sony,pdx215-generic"))
++				ucsi_partner_task(con, ucsi_check_connection, 1, HZ);
+ 			if (con->ucsi->cap.features & UCSI_CAP_GET_PD_MESSAGE)
+ 				ucsi_partner_task(con, ucsi_get_partner_identity, 1, HZ);
+ 			if (con->ucsi->cap.features & UCSI_CAP_CABLE_DETAILS)
+ 				ucsi_partner_task(con, ucsi_check_cable, 1, HZ);
+ 
+-			if (UCSI_CONSTAT(con, PWR_OPMODE) == UCSI_CONSTAT_PWR_OPMODE_PD) {
++			/* The opmode handler below queues these same two jobs. */
++			if (!(change & (UCSI_CONSTAT_POWER_OPMODE_CHANGE |
++					UCSI_CONSTAT_POWER_LEVEL_CHANGE)) &&
++			    UCSI_CONSTAT(con, PWR_OPMODE) == UCSI_CONSTAT_PWR_OPMODE_PD) {
+ 				ucsi_partner_task(con, ucsi_register_partner_pdos, 1, HZ);
+ 				ucsi_partner_task(con, ucsi_check_connector_capability, 1, HZ);
+ 			}
+@@ -1828,6 +1841,40 @@
+ 	return NULL;
+ }
+ 
++/* Observe only the cached connector status. No extra GLINK commands. */
++static int ucsi_usb_data_ready(struct ucsi_connector *con)
++{
++	int ready;
++
++	if (!mutex_trylock(&con->lock))
++		return -EAGAIN;
++	ready = con->partner && UCSI_CONSTAT(con, CONNECTED) &&
++		UCSI_CONSTAT(con, PARTNER_FLAG_USB) &&
++		UCSI_CONSTAT(con, PARTNER_TYPE) == UCSI_CONSTAT_PARTNER_TYPE_DFP;
++	mutex_unlock(&con->lock);
++	return ready;
++}
++
++static ssize_t usb_data_ready_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct ucsi_connector *con = container_of(attr, struct ucsi_connector, data_ready);
++	int ret = ucsi_usb_data_ready(con);
++
++	return ret < 0 ? ret : sysfs_emit(buf, "%d\n", ret);
++}
++
++/* Preserve compatibility with the earlier recovery image and Fedora daemon. */
++static int pdx215_ready_get(void *data, u64 *val)
++{
++	int ret = ucsi_usb_data_ready(data);
++
++	if (ret < 0)
++		return ret;
++	*val = ret;
++	return 0;
++}
++DEFINE_DEBUGFS_ATTRIBUTE(pdx215_ready_fops, pdx215_ready_get, NULL, "%llu\n");
++
+ static int ucsi_register_port(struct ucsi *ucsi, struct ucsi_connector *con)
+ {
+ 	struct typec_capability *cap = &con->typec_cap;
+@@ -1990,6 +2037,18 @@
+ 	}
+ 
+ 	trace_ucsi_register_port(con->num, con);
++	if (!ret && con->num == 1 && of_machine_is_compatible("sony,pdx215-generic")) {
++		sysfs_attr_init(&con->data_ready.attr);
++		con->data_ready.attr.name = "usb_data_ready";
++		con->data_ready.attr.mode = 0444;
++		con->data_ready.show = usb_data_ready_show;
++		if (device_create_file(ucsi->dev, &con->data_ready)) {
++			con->data_ready.show = NULL;
++			dev_warn(ucsi->dev, "USB partner status unavailable\n");
++		}
++		con->pdx215_ready = debugfs_create_file("pdx215_usb_ready", 0400,
++						       NULL, con, &pdx215_ready_fops);
++	}
+ 
+ out:
+ 	fwnode_handle_put(cap->fwnode);
+@@ -2008,6 +2067,9 @@
+ {
+ 	struct ucsi_work *uwork;
+ 
++	if (con->data_ready.show)
++		device_remove_file(con->ucsi->dev, &con->data_ready);
++	debugfs_remove(con->pdx215_ready);
+ 	if (con->wq) {
+ 		mutex_lock(&con->lock);
+ 		ucsi_unregister_partner(con);
+@@ -2057,6 +2119,12 @@
+ 
+ 	if (!(features & UCSI_CAP_PD_RESET))
+ 		ntfy &= ~UCSI_ENABLE_NTFY_PD_RESET_COMPLETE;
++
++	/* Sagami reports negotiated power changes even without GET_PDOS.
++	 * Sony 61.0.A.11 enables these independently of PDO discovery.
++	 */
++	if (of_machine_is_compatible("sony,pdx215-generic"))
++		ntfy |= UCSI_ENABLE_NTFY_PWR_LEVEL_CHANGE;
+ 
+ 	if (ucsi->version <= UCSI_VERSION_1_2)
+ 		return ntfy;
+diff --git a/drivers/usb/typec/ucsi/ucsi.h b/drivers/usb/typec/ucsi/ucsi.h
+--- a/drivers/usb/typec/ucsi/ucsi.h
++++ b/drivers/usb/typec/ucsi/ucsi.h
+@@ -528,6 +528,8 @@
+ #define UCSI_TYPEC_3_0_CURRENT		3000
+ 
+ struct ucsi_connector {
++	struct dentry *pdx215_ready;
++	struct device_attribute data_ready;
+ 	int num;
+ 
+ 	struct ucsi *ucsi;
+diff --git a/drivers/usb/typec/ucsi/ucsi_glink.c b/drivers/usb/typec/ucsi/ucsi_glink.c
+--- a/drivers/usb/typec/ucsi/ucsi_glink.c
++++ b/drivers/usb/typec/ucsi/ucsi_glink.c
+@@ -6,6 +6,7 @@
+ #include <linux/auxiliary_bus.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
++#include <linux/of.h>
+ #include <linux/of_device.h>
+ #include <linux/property.h>
+ #include <linux/soc/qcom/pdr.h>
+@@ -61,6 +62,8 @@
+ };
+ 
+ struct pmic_glink_ucsi {
++	bool pdx215;
++	atomic_t pdx_events;
+ 	struct device *dev;
+ 
+ 	struct gpio_desc *port_orientation[PMIC_GLINK_MAX_PORTS];
+@@ -81,6 +84,11 @@
+ 	u8 read_buf[UCSI_BUF_V2_SIZE];
+ };
+ 
++static bool ucsi_buf_fits(size_t capacity, size_t offset, size_t count)
++{
++	return offset <= capacity && count <= capacity - offset;
++}
++
+ static int pmic_glink_ucsi_read(struct ucsi *__ucsi, unsigned int offset,
+ 				void *val, size_t val_len)
+ {
+@@ -92,6 +100,9 @@
+ 	req.hdr.owner = PMIC_GLINK_OWNER_USBC;
+ 	req.hdr.type = MSG_TYPE_REQ_RESP;
+ 	req.hdr.opcode = UC_UCSI_READ_BUF_REQ;
++
++	if (!ucsi_buf_fits(sizeof(ucsi->read_buf), offset, val_len))
++		return -EINVAL;
+ 
+ 	mutex_lock(&ucsi->lock);
+ 	memset(ucsi->read_buf, 0, sizeof(ucsi->read_buf));
+@@ -159,7 +170,7 @@
+ 	}
+ 	req_len = sizeof(struct pmic_glink_hdr) + buf_len + sizeof(u32);
+ 
+-	if (offset + val_len > buf_len)
++	if (!ucsi_buf_fits(buf_len, offset, val_len))
+ 		return -EINVAL;
+ 
+ 	memcpy(&buf[offset], val, val_len);
+@@ -238,7 +249,7 @@
+ 	.connector_status = pmic_glink_ucsi_connector_status,
+ };
+ 
+-static void pmic_glink_ucsi_read_ack(struct pmic_glink_ucsi *ucsi, const void *data, int len)
++static void pmic_glink_ucsi_read_ack(struct pmic_glink_ucsi *ucsi, const void *data, size_t len)
+ {
+ 	u32 ret_code, resp_len, buf_len = 0;
+ 	u8 *buf;
+@@ -270,7 +281,8 @@
+ 
+ 	resp_len = sizeof(struct pmic_glink_hdr) + buf_len + sizeof(u32);
+ 
+-	if (len > resp_len)
++	if (len < sizeof(struct pmic_glink_hdr) + sizeof(ret_code) ||
++	    len > resp_len || (ucsi->pdx215 && len != resp_len))
+ 		return;
+ 
+ 	/* Ensure that buffer_len leaves space for ret_code to be read back from memory */
+@@ -285,11 +297,11 @@
+ 	complete(&ucsi->read_ack);
+ }
+ 
+-static void pmic_glink_ucsi_write_ack(struct pmic_glink_ucsi *ucsi, const void *data, int len)
++static void pmic_glink_ucsi_write_ack(struct pmic_glink_ucsi *ucsi, const void *data, size_t len)
+ {
+ 	const struct ucsi_write_buf_resp_msg *resp = data;
+ 
+-	if (resp->ret_code)
++	if (len != sizeof(*resp) || resp->ret_code)
+ 		return;
+ 
+ 	complete(&ucsi->write_ack);
+@@ -300,6 +312,18 @@
+ 	struct pmic_glink_ucsi *ucsi = container_of(work, struct pmic_glink_ucsi, notify_work);
+ 	u32 cci;
+ 	int ret;
++
++	/* Keep the existing worker lifetime. Only merge independent event bits
++	 * on the single-port PDX215. The command path still reads full CCI.
++	 */
++	if (ucsi->pdx215) {
++		u32 events = atomic_xchg(&ucsi->pdx_events, 0);
++
++		if (events & ~BIT(0))
++			ucsi_notify_common(ucsi->ucsi, events & ~BIT(0));
++		if (!(events & BIT(0)))
++			return;
++	}
+ 
+ 	ret = pmic_glink_ucsi_read(ucsi->ucsi, UCSI_CCI, &cci, sizeof(cci));
+ 	if (ret) {
+@@ -342,6 +366,20 @@
+ 		pmic_glink_ucsi_write_ack(ucsi, data, len);
+ 		break;
+ 	case UC_UCSI_USBC_NOTIFY_IND:
++		if (ucsi->pdx215) {
++			const struct ucsi_notify_ind_msg *msg = data;
++			u32 cci = 0, events = 0;
++
++			if (len != sizeof(*msg))
++				return;
++
++			cci = le32_to_cpu(msg->notification);
++			if (!(cci & UCSI_CCI_BUSY) && UCSI_CCI_CONNECTOR(cci) <= 1)
++				events = cci & (UCSI_CCI_COMMAND_COMPLETE |
++						UCSI_CCI_ACK_COMPLETE | BIT(1));
++			/* Bit zero requests the upstream read for unknown indications. */
++			atomic_or(events ? events : BIT(0), &ucsi->pdx_events);
++		}
+ 		schedule_work(&ucsi->notify_work);
+ 		break;
+ 	}
+@@ -405,6 +443,8 @@
+ 	ucsi->dev = dev;
+ 	dev_set_drvdata(dev, ucsi);
+ 
++	ucsi->pdx215 = of_machine_is_compatible("sony,pdx215-generic");
++	atomic_set(&ucsi->pdx_events, 0);
+ 	INIT_WORK(&ucsi->notify_work, pmic_glink_ucsi_notify);
+ 	INIT_WORK(&ucsi->register_work, pmic_glink_ucsi_register);
+ 	init_completion(&ucsi->read_ack);

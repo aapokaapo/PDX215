@@ -1,0 +1,28 @@
+[Unit]
+Description=Read Sagami touch gestures for the local dashboard
+ConditionPathExists=/sys/bus/platform/devices/990000.i2c/i2c-3
+ConditionPathExists=!/sys/bus/i2c/devices/3-0048
+
+[Service]
+Type=exec
+OpenFile=/dev/i2c-3:touch
+ExecStart=/usr/local/libexec/pdx-touch
+DynamicUser=yes
+Group=pdx-dashboard
+RuntimeDirectory=pdx-touch
+RuntimeDirectoryMode=0750
+UMask=0027
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+NoNewPrivileges=yes
+DevicePolicy=closed
+DeviceAllow=/dev/i2c-3 rw
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

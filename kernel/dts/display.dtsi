@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// For graph validation only. Keep both hosts and the panel disabled.
+
+&mdss_dsi0 {
+	status = "disabled";
+	qcom,dual-dsi-mode;
+	qcom,sync-dual-dsi;
+	qcom,master-dsi;
+
+	panel@0 {
+		compatible = "sony,pdx215-panel1-retained";
+		reg = <0>;
+		status = "disabled";
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+			port@0 {
+				reg = <0>;
+				pdx_left: endpoint {
+					remote-endpoint = <&mdss_dsi0_out>;
+				};
+			};
+			port@1 {
+				reg = <1>;
+				pdx_right: endpoint {
+					remote-endpoint = <&mdss_dsi1_out>;
+				};
+			};
+		};
+	};
+};
+
+&mdss_dsi1 {
+	status = "disabled";
+	qcom,dual-dsi-mode;
+	qcom,sync-dual-dsi;
+};
+
+&mdss_dsi0_out {
+	data-lanes = <0 1 2 3>;
+	remote-endpoint = <&pdx_left>;
+};
+
+&mdss_dsi1_out {
+	data-lanes = <0 1 2 3>;
+	remote-endpoint = <&pdx_right>;
+};
+/* Staging graph. No controller, PHY or panel is enabled here. */
+
+&mdss_dsi0 {
+	vdda-supply = <&pm8350_l6>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&pdx_te>;
+};
+
+&mdss_dsi1 {
+	vdda-supply = <&pm8350_l6>;
+	/* DSI0 drives both links in bonded D-PHY mode. */
+	assigned-clock-parents = <&mdss_dsi0_phy DSI_BYTE_PLL_CLK>,
+				 <&mdss_dsi0_phy DSI_PIXEL_PLL_CLK>;
+};
+
+&mdss_dsi0_phy {
+	vdds-supply = <&pm8350_l5>;
+};
+
+&mdss_dsi1_phy {
+	vdds-supply = <&pm8350_l5>;
+};
+
+&tlmm {
+	pdx_te: pdx-te-state {
+		pins = "gpio82";
+		function = "mdp_vsync";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+};
+
+/* Keep the bootloader display clocks untouched by disp_cc_sm8250_probe. */
+&dispcc {
+	status = "disabled";
+};

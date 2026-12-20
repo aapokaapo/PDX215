@@ -1,0 +1,146 @@
+#!/usr/bin/python3 -I
+"""Only the active Wi-Fi profile can be shared. No secrets in command arguments."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import sys
+import uuid
+
+import qrcode
+
+dev = 'wlp1s0'
+ssid = 'Xperia-PDX215'
+base = Path('/run/NetworkManager/system-connections')
+profile = base / 'pdx-hotspot.nmconnection'
+state = Path('/run/pdx-hotspot')
+env = {'LC_ALL': 'C.UTF-8', 'PATH': '/usr/bin:/usr/sbin'}
+
+
+def nm(*args):
+    return subprocess.check_output(['/usr/bin/nmcli', '-w', '18', '-e', 'no', *args],
+        env=env, stderr=subprocess.DEVNULL, timeout=22).decode().removesuffix('\n')
+
+
+def active():
+    value = nm('-g', 'GENERAL.CON-UUID', 'device', 'show', dev)
+    return str(uuid.UUID(value)) if value not in ('', '--') else ''
+
+
+def field(uid, key):
+    return nm('--show-secrets', '-g', key, 'connection', 'show', 'uuid', uid)
+
+
+def escape(value):
+    return re.sub(r'([\\;,:"])', lambda m: chr(92)+m[0], value)
+
+
+def payload(name, key, security, hidden):
+    if not name or not key or security not in ('wpa-psk', 'sae'):
+        raise ValueError()
+    mode = 'SAE' if security == 'sae' else 'WPA'
+    return f'WIFI:T:{mode};S:{escape(name)};P:{escape(key)};' + ('H:true;' if hidden else '') + ';'
+
+
+def info():
+    uid = active()
+    ap = state.exists() and uid == state.read_text().splitlines()[0]
+    result = dict(ap=ap, name='', matrix=[], uid=uid)
+    if uid:
+        name = field(uid, '802-11-wireless.ssid')
+        result['name'] = name
+        try:
+            security = field(uid, '802-11-wireless-security.key-mgmt')
+            hidden = field(uid, '802-11-wireless.hidden') == 'yes'
+            key = field(uid, '802-11-wireless-security.psk')
+            code = qrcode.QRCode(border=4)
+            code.add_data(payload(name, key, security, hidden).encode(), optimize=0)
+            result['matrix'] = code.get_matrix()
+        except (ValueError, subprocess.CalledProcessError):
+            pass
+    if active() != uid:
+        raise ValueError()
+    return result
+
+
+def stop():
+    uid, previous = state.read_text().splitlines()
+    current = active()
+    if profile.exists():
+        if field(uid, 'connection.id') != 'pdx-hotspot':
+            raise ValueError()
+        nm('con', 'delete', 'uuid', uid)
+    if previous and current in ('', uid):
+        nm('con', 'up', 'uuid', previous, 'ifname', dev)
+    state.unlink()
+
+
+def start():
+    if nm('-g', 'WIFI-PROPERTIES.AP', 'dev', 'show', dev) != 'yes':
+        raise ValueError()
+    if state.exists():
+        stop()
+    previous = active()
+    uid = str(uuid.uuid4())
+    base.mkdir(exist_ok=True, mode=0o700)
+    with profile.open('x') as out:
+        out.write(f"""[connection]
+id=pdx-hotspot
+uuid={uid}
+type=wifi
+interface-name={dev}
+autoconnect=false
+
+[wifi]
+mode=ap
+ap-isolation=1
+band=bg
+ssid={ssid}
+
+[wifi-security]
+key-mgmt=wpa-psk
+proto=rsn;
+psk={secrets.token_urlsafe(18)}
+
+[ipv4]
+method=shared
+
+[ipv6]
+method=disabled
+""")
+    state.write_text(uid+'\n'+previous+'\n')
+    try:
+        nm('con', 'load', str(profile))
+        nm('con', 'up', 'uuid', uid, 'ifname', dev)
+        if active() != uid:
+            raise ValueError()
+    except Exception:
+        if uid in nm('-g','UUID','con','show').splitlines():
+            stop()
+        else:
+            profile.unlink(missing_ok=True)
+            state.unlink()
+        raise
+
+
+def main(op):
+    os.umask(0o077)
+    with open('/run/pdx-hotspot.lock', 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if op == 'start':
+            start()
+        elif op == 'stop':
+            stop()
+        elif op != 'show':
+            raise ValueError()
+        print(json.dumps(info()))
+
+
+if __name__ == '__main__':
+    try:
+        main(sys.argv[1])
+    except Exception:
+        sys.exit(1)

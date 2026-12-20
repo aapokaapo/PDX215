@@ -1,0 +1,138 @@
+"""Create a checked USB Fedora filesystem and the matching ARM64 initramfs."""
+import fcntl
+import gzip
+import hashlib
+import os
+from pathlib import Path
+import secrets
+import shutil
+import subprocess as sp
+import tarfile
+import tempfile
+import uuid
+
+from kernel.phone import firmware
+from fedora import vm
+
+root = Path('out')
+build = root/'standalone'
+host = root/'host'
+dest = root/'phone'
+bundle = root/'device/android/bundle'
+inputs = ('pdx-dashboard dashboard-languages.tsv pdx-touch pdx-wifi-share '
+          'pdx-idle.conf pdx-keys.conf 90-pdx-dashboard.rules pdx-keys.service '
+          'pdx-poweroff.service pdx-poweroff.path pdx-touch.service pdx-thermal.service '
+          'pdx-led dashboard.conf').split()
+
+
+def digest(file):
+    with file.open('rb') as stream:
+        return hashlib.file_digest(stream,'sha256').hexdigest()
+
+
+def verify_firmware(directory):
+    # Recheck the project hashes, even for an existing import. Never carry a
+    # device report, SSH identity, arbitrary extra files or calibration data.
+    files={}
+    for name,expected in firmware():
+        path=directory/name
+        if not path.is_file() or path.is_symlink() or digest(path)!=expected:
+            raise ValueError(f'Provide matching firmware for {name}')
+        files[name]=path
+    return files
+
+
+def make_overlay(work, files, password):
+    hashed=sp.check_output(['openssl','passwd','-6','-stdin'],input=password+'\n',text=True)
+    (work/'admin.hash').write_text('admin:'+hashed)
+    overlay=work/'overlay.tar'
+    with tarfile.open(overlay,'w') as archive:
+        for name in inputs:
+            archive.add(Path('fedora')/name,name)
+        for name in ('brightness.sh','pdx-keys.sh'):
+            archive.add(Path('boot')/name,name)
+        for name in ('dashboard-blit.so','pdx-keys','pdx-device'):
+            archive.add(host/name,name)
+        for name,source in files.items():
+            archive.add(source,'firmware/'+name)
+        archive.add(work/'admin.hash','admin.hash')
+    return overlay
+
+
+def make_ramdisk(work,files,identity):
+    tmp=work/'initramfs'
+    tmp.mkdir()
+    for name in ('proc','dev','sys','lib','newroot'):
+        (tmp/name).mkdir()
+    shutil.copy(host/'init',tmp/'init')
+    (tmp/'root-id').write_bytes(identity.bytes)
+    for name in ('qcom-refgen-regulator','pdx-display-boot','cirrus_cs40l2x'):
+        module=name+'.ko'
+        shutil.copy(build/'build/signed'/module,tmp/'lib'/module)
+    # Use the regulatory database from the signature-checked Fedora image.
+    for name in ('regulatory.db','regulatory.db.p7s'):
+        target=tmp/'lib/firmware'/name
+        target.parent.mkdir(exist_ok=True)
+        vm.run('debugfs','-R',f'dump /usr/lib/firmware/{name} {target}',vm.base)
+        if target.stat().st_size==0:
+            raise ValueError(f'Empty {name}')
+    for name,path in files.items():
+        target=tmp/'lib/firmware'/name
+        target.parent.mkdir(exist_ok=True,parents=True)
+        shutil.copy(path,target)
+    names=''.join(str(p.relative_to(tmp))+'\n' for p in sorted(tmp.rglob('*')))
+    raw=sp.check_output(['cpio','-o','--quiet','-H','newc','--owner=0:0'],cwd=tmp,input=names.encode())
+    ram=work/'initramfs.cpio.gz'
+    ram.write_bytes(gzip.compress(raw,compresslevel=6,mtime=0))
+    return ram
+
+
+def prepare():
+    os.umask(0o077)
+    dest.mkdir(exist_ok=True)
+    files=verify_firmware(Path(os.getenv('FIRMWARE') or bundle/'lib/firmware'))
+    vm.run('sha256sum','-c','SHA256SUMS',cwd=build)
+    if (build/'linux-next.commit').read_bytes()!=Path('kernel/linux-next.commit').read_bytes():
+        raise ValueError('wrong kernel revision')
+    vm.run('bash','boot/compile.sh')
+    with tempfile.TemporaryDirectory(dir=root) as folder:
+        work=Path(folder)
+        # Reuse a local package cache only if its digest and recipe match.
+        cache=vm.out/'packages.ext4'
+        stamp=vm.out/'packages.sha256'
+        recipe=digest(Path('fedora/packages.sh'))+' '+digest(vm.base)
+        if not (stamp.is_file() and cache.is_file() and
+                stamp.read_text()==recipe+' '+digest(cache)):
+            vm.packages(work/'fresh.ext4')
+            (work/'fresh.ext4').replace(cache)
+            stamp.write_text(recipe+' '+digest(cache))
+        password=secrets.token_urlsafe(21)
+        (work/'admin-password').write_text(password+'\n')
+        overlay=make_overlay(work,files,password)
+        fs=work/'fedora.ext4'
+        vm.copy_root(cache,fs)
+        identity=uuid.uuid4()
+        vm.run('tune2fs','-U',str(identity),fs)
+        vm.inject(fs,overlay,'/xperia-files.tar')
+        vm.stage(fs,'provision',[])
+        vm.run('e2fsck','-f','-n',fs)
+        ram=make_ramdisk(work,files,identity)
+        trial=work/'check.ext4'
+        vm.copy_root(fs,trial)
+        vm.stage(trial,'check',['-initrd',ram])
+        for path in (vm.kernel,vm.kernel.with_suffix('.gz'),build/'pdx215.dtb',build/'linux-next.commit'):
+            shutil.copyfile(path,work/path.name)
+        names=('Image','Image.gz','pdx215.dtb','linux-next.commit','initramfs.cpio.gz','fedora.ext4')
+        (work/'SHA256SUMS').write_text(''.join(f'{digest(work/name)}  {name}\n' for name in names))
+        # Never leave a stale Android image beside a new filesystem.
+        for old in ('SHA256SUMS','boot.img','boot.img.sha256'):
+            (dest/old).unlink(missing_ok=True)
+        for name in (*names,'admin-password','SHA256SUMS'):
+            (work/name).replace(dest/name)
+    print('Verified files in out/phone. Keep admin-password private.')
+
+
+if __name__=='__main__':
+    with (root/'fedora.lock').open('w') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        prepare()

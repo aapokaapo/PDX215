@@ -1,0 +1,36 @@
+/* Sagami supplies the firmware name and memory reservation. */
+&cdsp { status = "okay"; };
+/* Keep SLPI firmware out of initramfs. Fedora supplies it for a manual trial. */
+&slpi { status = "okay"; };
+
+/* GENI I2C4 needs GPI DMA for the touch controller. */
+&gpi_dma0 { status = "okay"; };
+
+/* The upstream SM8350 PAS driver leaves MPSS offline until Fedora starts it. */
+&mpss { status = "okay"; };
+&ipa { status = "okay"; };
+
+/* Dedicated MPSS heap, dynamically placed below the Sagami firmware limit.
+ * Keep it outside both the linear mapping and shared DMA allocators.
+ */
+&{/reserved-memory} {
+	modem-heap {
+		no-map;
+		size = <0 0x800000>;
+		alignment = <0 0x100000>;
+		alloc-ranges = <0 0 0 0xdfffffff>;
+	};
+};
+
+#include "audio.dtsi"
+
+/* Xperia XQ-BC52 uses the four-pipe VPU20 firmware from Sony vendor. */
+&iris {
+	firmware-name = "qcom/sm8350/Sony/sagami/vpu20_4v.mbn";
+	status = "okay";
+
+	/* CP_NON_PIXEL context for the encoder's persistent state. */
+	non-pixel {
+		iommus = <&apps_smmu 0x2104 0x400>;
+	};
+};

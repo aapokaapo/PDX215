@@ -1,0 +1,154 @@
+diff --git a/drivers/usb/dwc3/core.c b/drivers/usb/dwc3/core.c
+--- a/drivers/usb/dwc3/core.c
++++ b/drivers/usb/dwc3/core.c
+@@ -170,7 +170,7 @@
+ 	u32 reg;
+ 	u32 desired_dr_role;
+ 	enum usb_role requested_role;
+-	bool notify_glue;
++	bool notify_glue, pdx_role;
+ 	int i;
+ 
+ 	mutex_lock(&dwc->mutex);
+@@ -181,7 +181,22 @@
+ 	dwc->requested_role_pending = false;
+ 	spin_unlock_irqrestore(&dwc->lock, flags);
+ 
+-	pm_runtime_get_sync(dwc->dev);
++	/* PDX215: NONE maps to peripheral in drd.c. Keep it idle until
++	 * a new data role arrives. A duplicate NONE must not wake the PHY.
++	 */
++	pdx_role = notify_glue && of_machine_is_compatible("sony,pdx215-generic");
++	if (pdx_role && requested_role == USB_ROLE_NONE &&
++	    pm_runtime_suspended(dwc->dev) && desired_dr_role == dwc->current_dr_role)
++		goto unlock;
++
++	ret = pm_runtime_resume_and_get(dwc->dev);
++	if (ret < 0) {
++		dev_err(dwc->dev, "role resume failed: %d\n", ret);
++		goto unlock;
++	}
++
++	if (pdx_role && requested_role != USB_ROLE_NONE)
++		pm_runtime_forbid(dwc->dev);
+ 
+ 	if (notify_glue)
+ 		dwc3_pre_set_role(dwc, requested_role);
+@@ -291,7 +306,16 @@
+ 	}
+ 
+ out:
++	if (pdx_role) {
++		if (requested_role == USB_ROLE_NONE &&
++		    dwc->current_dr_role == DWC3_GCTL_PRTCAP_DEVICE) {
++			/* Allow the 200 ms configfs monitor to unbind first. */
++			pm_runtime_set_autosuspend_delay(dwc->dev, 600);
++			pm_runtime_allow(dwc->dev);
++		}
++	}
+ 	pm_runtime_put_autosuspend(dwc->dev);
++unlock:
+ 	mutex_unlock(&dwc->mutex);
+ }
+ 
+@@ -2214,8 +2238,46 @@
+ 	union power_supply_propval val = {0};
+ 	int ret;
+ 
+-	val.intval = 1000 * (dwc->current_limit);
++	if (of_machine_is_compatible("sony,pdx215-generic")) {
++		unsigned long flags;
++		unsigned int ma;
++
++		/* Leave dedicated chargers and PD to the charger firmware. */
++		ret = power_supply_get_property(dwc->usb_psy, POWER_SUPPLY_PROP_ONLINE, &val);
++		if (ret || !val.intval)
++			return;
++		ret = power_supply_get_property(dwc->usb_psy, POWER_SUPPLY_PROP_USB_TYPE, &val);
++		if (ret || val.intval != POWER_SUPPLY_USB_TYPE_SDP)
++			return;
++
++		/* GLINK can sleep. Recheck the latest gadget request afterwards. */
++		spin_lock_irqsave(&dwc->lock, flags);
++		ma = dwc->current_limit;
++		if (dwc->current_dr_role != DWC3_GCTL_PRTCAP_DEVICE ||
++		    dwc->requested_role_pending || ma > 504) {
++			spin_unlock_irqrestore(&dwc->lock, flags);
++			return;
++		}
++		spin_unlock_irqrestore(&dwc->lock, flags);
++		val.intval = min(ma, 500U) * 1000;
++	} else {
++		val.intval = 1000 * dwc->current_limit;
++	}
+ 	ret = power_supply_set_property(dwc->usb_psy, POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT, &val);
++
++	if (of_machine_is_compatible("sony,pdx215-generic")) {
++		int requested = val.intval;
++
++		if (!ret)
++			ret = power_supply_get_property(dwc->usb_psy,
++							POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT, &val);
++		if (ret)
++			dev_warn_ratelimited(dwc->dev, "SDP ICL %d uA error %d\n", requested, ret);
++		else
++			dev_info_ratelimited(dwc->dev, "SDP ICL requested=%d actual=%d uA\n",
++					     requested, val.intval);
++		return;
++	}
+ 
+ 	if (ret < 0)
+ 		dev_dbg(dwc->dev, "Error (%d) setting vbus draw (%d mA)\n",
+@@ -2269,8 +2331,12 @@
+ 	int ret;
+ 
+ 	ret = device_property_read_string(dwc->dev, "usb-psy-name", &dwc->usb_psy_name);
+-	if (ret < 0)
+-		return;
++	if (ret < 0) {
++		if (!of_machine_is_compatible("sony,pdx215-generic") ||
++		    !of_device_is_compatible(dwc->dev->of_node, "qcom,sm8350-dwc3"))
++			return;
++		dwc->usb_psy_name = "qcom-battmgr-usb";
++	}
+ 
+ 	INIT_WORK(&dwc->vbus_draw_work, dwc3_vbus_draw_work);
+ 
+diff --git a/drivers/phy/qualcomm/phy-qcom-snps-femto-v2.c b/drivers/phy/qualcomm/phy-qcom-snps-femto-v2.c
+--- a/drivers/phy/qualcomm/phy-qcom-snps-femto-v2.c
++++ b/drivers/phy/qualcomm/phy-qcom-snps-femto-v2.c
+@@ -254,12 +254,34 @@
+ 	return qcom_snps_hsphy_resume(hsphy);
+ }
+ 
++/* PDX215 adaptation of Fairphone RFC 14910311. Only release the
++ * observed BC1.2 override when entering host mode with clocks enabled.
++ */
++static void pdx215_host_restore(struct qcom_snps_hsphy *hsphy)
++{
++	u32 ctrl = readl(hsphy->base + USB2_PHY_USB_PHY_UTMI_CTRL0);
++	u32 cfg = readl(hsphy->base + USB2_PHY_USB_PHY_CFG0);
++
++	if ((ctrl & OPMODE_MASK) != OPMODE_NONDRIVING ||
++	    !(cfg & UTMI_PHY_DATAPATH_CTRL_OVERRIDE_EN))
++		return;
++
++	qcom_snps_hsphy_write_mask(hsphy->base, USB2_PHY_USB_PHY_UTMI_CTRL0,
++				   OPMODE_MASK, OPMODE_NORMAL);
++	qcom_snps_hsphy_write_mask(hsphy->base, USB2_PHY_USB_PHY_CFG0,
++				   UTMI_PHY_DATAPATH_CTRL_OVERRIDE_EN, 0);
++}
++
+ static int qcom_snps_hsphy_set_mode(struct phy *phy, enum phy_mode mode,
+ 				    int submode)
+ {
+ 	struct qcom_snps_hsphy *hsphy = phy_get_drvdata(phy);
+ 
+ 	hsphy->mode = mode;
++	if (hsphy->phy_initialized &&
++	    (mode == PHY_MODE_USB_HOST || mode == PHY_MODE_USB_HOST_SS) &&
++	    of_machine_is_compatible("sony,pdx215-generic"))
++		pdx215_host_restore(hsphy);
+ 	return 0;
+ }
+ 

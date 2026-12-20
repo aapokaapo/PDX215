@@ -1,0 +1,24 @@
+/* Xperia 1 III, Sony overlays o6 and o12. */
+&i2c17 {
+    haptics@40 {
+        compatible = "cirrus,cs40l25a";
+        reg = <0x40>;
+        reset-gpios = <&tlmm 3 GPIO_ACTIVE_HIGH>;
+        interrupt-parent = <&tlmm>;
+        interrupts = <51 IRQ_TYPE_LEVEL_LOW>;
+        cirrus,boost-ind-nanohenry = <1000>;
+        cirrus,boost-cap-microfarad = <15>;
+        cirrus,boost-ipk-milliamp = <4000>;
+        cirrus,hiber-enable;
+        /* Sony vendor has no cs40l25a_f0.bin. */
+        cirrus,dyn-f0-disable;
+        cirrus,fw-id-remap = <0x1400d0>;
+        cirrus,f0-default = <0x1a8000>;
+        cirrus,f0-min = <0x180000>;
+        cirrus,f0-max = <0x1e0000>;
+        cirrus,redc-default = <0x4706b>;
+        cirrus,redc-min = <0x3fec7>;
+        cirrus,redc-max = <0x4e20f>;
+        cirrus,auto-recovery;
+    };
+};

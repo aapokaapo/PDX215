@@ -1,0 +1,107 @@
+#!/usr/bin/python3
+"""Read only Samsung's event FIFO on the verified Sagami I2C4 adapter."""
+import ctypes as ct
+import fcntl
+import os
+from pathlib import Path
+import time
+import struct
+
+run = Path('/run/pdx-touch')
+
+
+class Message(ct.Structure):
+    _fields_ = [('addr',ct.c_ushort), ('flags',ct.c_ushort),
+                ('length',ct.c_ushort), ('ptr',ct.c_void_p)]
+
+
+class Transfer(ct.Structure):
+    _fields_ = [('messages',ct.POINTER(Message)), ('count',ct.c_uint)]
+
+
+def read(reg, n):
+    cmd = ct.c_ubyte(reg)
+    out = ct.create_string_buffer(n)
+    msgs = (Message*2)(Message(0x48,0,1,ct.addressof(cmd)),
+                       Message(0x48,1,n,ct.addressof(out)))
+    if fcntl.ioctl(3,0x707,Transfer(msgs,2)) != 2:
+        raise OSError('incomplete I2C transfer')
+    return out.raw
+
+
+def events():
+    data = read(0x60,8)
+    for _ in range(16):
+        for i in range(0,len(data),8):
+            if not data[i]:
+                return
+            yield data[i:i+8]
+        left = data[-1] & 63
+        if not left:
+            return
+        data = read(0x61,left*8)
+    raise OSError('event queue did not drain')
+
+
+def decode(e):
+    if e[0] & 63 != 4:  # First contact only, no status or vendor records.
+        return None
+    x = (e[1]<<4) | (e[3]>>4)
+    y = (e[2]<<4) | (e[3]&15)
+    if x>=1644 or y>=3840:
+        return None
+    return e[0]>>6,x,y
+
+
+def publish(name, values):
+    tmp = run / 'next'
+    tmp.write_text(' '.join(map(str,values)))
+    tmp.replace(run/name)
+
+
+def main():
+    bus = Path('/sys/bus/platform/devices/990000.i2c/i2c-3')
+    if not bus.is_dir() or (bus/'3-0048').exists() or os.fstat(3).st_rdev != os.stat('/dev/i2c-3').st_rdev:
+        raise SystemExit('wrong adapter or kernel driver present')
+    fcntl.ioctl(3,0x703,0x48)  # I2C_SLAVE, never FORCE
+    if (read(0x55,1)!=b'\x20' or read(0x52,3).hex()!='ac3792' or
+            read(0x23,11)[:4].hex()!='066c0f00'):
+        raise SystemExit('touch controller mismatch')
+    fifo = run/'events'
+    os.mkfifo(fifo,0o640)
+    stream = os.open(fifo,os.O_RDWR|os.O_NONBLOCK|os.O_CLOEXEC)
+    print('Samsung ac3792 ready', flush=True)
+    dpms, = Path('/sys/class/drm').glob('card*-DSI-1/dpms')
+    active = False
+    start = None
+    last = 0
+    while True:
+        if dpms.read_text().strip() != 'On' or Path('/sys/class/tty/tty0/active').read_text().strip() != 'tty1':
+            active = False
+            start = None
+            time.sleep(.25)
+            continue
+        for e in events():
+            point = decode(e)
+            if not active or point is None:
+                continue
+            action,x,y = point
+            now = time.monotonic_ns()
+            if now-last > 500_000_000 or action==1:
+                publish('activity',[now])
+                last = now
+            if action==1:
+                start = (x,y)
+            if start and action in (1,2,3):
+                try:
+                    os.write(stream,struct.pack('=QBHH',now,action,x,y))
+                except BlockingIOError:
+                    start = None
+                if action==3:
+                    start = None
+        active = True
+        time.sleep(.008 if start else .015)
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,98 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+set -eu
+led=/sys/class/leds/rgb:status
+usage() {
+    echo 'Usage: pdx-led status | battery | off | [blink] RRGGBB [1..100]' >&2
+    exit 2
+}
+mode=steady
+case ${1-} in
+    status|off) mode=$1; [[ $# == 1 ]] || usage ;;
+    battery)
+        [[ $# == 1 ]] || usage
+        # Coalesce overlapping button presses, but not manual LED commands.
+        exec 8>/run/pdx-battery-led.lock
+        flock -n -E 75 8 || { rc=$?; [[ $rc == 75 ]] && exit 0; exit "$rc"; }
+        mode=battery
+        sample=$(/usr/local/libexec/pdx-device battery)
+        [[ $sample =~ ^(0|[1-9][0-9]?|100)\ ([1-9][0-9]?|100)$ ]] || exit 1
+        soc=${BASH_REMATCH[1]}
+        limit=${BASH_REMATCH[2]}
+        if (( soc >= limit )); then color=00ffff
+        elif (( 4*soc >= 3*limit )); then color=00ff00
+        elif (( 2*soc >= limit )); then color=ffff00
+        elif (( 4*soc >= limit )); then color=ff6000
+        else color=ff0000
+        fi
+        set -- "$color"
+        ;;
+    blink) mode=blink; shift ;;
+esac
+if [[ $mode != status && $mode != off ]]; then
+    [[ $# == 1 || $# == 2 ]] || usage
+    hex=${1#\#}
+    level=${2-100}
+    [[ $hex =~ ^[[:xdigit:]]{6}$ && $level =~ ^([1-9][0-9]?|100)$ ]] || usage
+    r=$((16#${hex:0:2})); g=$((16#${hex:2:2})); b=$((16#${hex:4:2}))
+fi
+[[ -d $led ]] || { echo 'PDX215 RGB LED unavailable' >&2; exit 1; }
+cd "$led"
+if [[ $mode == status ]]; then
+    for name in multi_index multi_intensity brightness max_brightness; do
+        printf '%s=%s\n' "$name" "$(cat "$name")"
+    done
+    exit
+fi
+exec 9>/run/pdx-led.lock
+flock -n 9 || { echo 'LED busy' >&2; exit 1; }
+off() { echo 0 >brightness; }
+if [[ $mode == off ]]; then off; exit; fi
+read -r max <max_brightness
+[[ $max == 511 ]] || { echo 'Unexpected LPG resolution' >&2; exit 1; }
+# Sagami somc,max_current contains single/mixed PWM levels in units of 1/255.
+if (( (r>0) + (g>0) + (b>0) > 1 )); then
+    limits=(25 27 18)
+else
+    limits=(15 6 30)
+fi
+scale() { echo $(( ($1 * $2 * max + 32512) / 65025 )); }
+declare -A values=([red]=$(scale "$r" "${limits[0]}") [green]=$(scale "$g" "${limits[1]}") [blue]=$(scale "$b" "${limits[2]}"))
+read -ra colors <multi_index
+intensity=()
+for color in "${colors[@]}"; do
+    case $color in red|green|blue) ;; *) exit 1 ;; esac
+    intensity+=("${values[$color]}")
+    unset 'values[$color]'
+done
+[[ ${#intensity[@]} == 3 ]] || exit 1
+on() { echo $(( (level * max + 50) / 100 )) >brightness; }
+if [[ $mode == battery ]]; then
+    # Leave kernel triggers alone. Hold the same lock as manual commands.
+    [[ $(<trigger) == *"[none]"* ]] || exit 1
+    read -r saved_level <brightness
+    read -r saved_rgb <multi_intensity
+    restore() {
+        off
+        echo "$saved_rgb" >multi_intensity
+        echo "$saved_level" >brightness
+    }
+    trap restore EXIT
+    trap 'exit 1' INT TERM HUP
+fi
+off
+echo "${intensity[*]}" >multi_intensity
+if [[ $hex == 000000 ]]; then exit; fi
+if [[ $mode == steady ]]; then on; exit; fi
+if [[ $mode == battery ]]; then
+    on
+    printf 'battery=%s%% limit=%s%% color=%s\n' "$soc" "$limit" "$hex"
+    sleep 2
+    exit 0
+fi
+# Use brightness, not the LPG timer trigger which changes the PWM duty cycle.
+trap off EXIT
+trap 'exit 1' INT TERM HUP
+for i in 1 2 3; do
+    on; sleep 0.4; off; sleep 0.4
+done

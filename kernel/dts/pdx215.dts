@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include "sm8350-sony-xperia-sagami-pdx215.dts"
+
+/ {
+    pmic-glink {
+        compatible = "qcom,sm8350-pmic-glink", "qcom,pmic-glink";
+    };
+};
+
+// Keep the existing QMP supplies and orientation switch.
+// Sagami USB_CC_DIR. Same input polarity as SM8350 HDK and Razer Edge v2.
+&{/pmic-glink} {
+    #address-cells = <1>;
+    #size-cells = <0>;
+
+    orientation-gpios = <&tlmm 81 GPIO_ACTIVE_HIGH>;
+
+    connector@0 {
+        compatible = "usb-c-connector";
+        reg = <0>;
+        power-role = "dual";
+        data-role = "dual";
+        ports {
+            #address-cells = <1>;
+            #size-cells = <0>;
+            port@0 {
+                reg = <0>;
+                pdx_hs: endpoint { remote-endpoint = <&usb_1_dwc3_hs>; };
+            };
+            port@1 {
+                reg = <1>;
+                pdx_ss: endpoint { remote-endpoint = <&usb_1_qmpphy_out>; };
+            };
+        };
+    };
+};
+
+&usb_1 {
+    dr_mode = "otg";
+    usb-role-switch;
+};
+&usb_1_dwc3_hs { remote-endpoint = <&pdx_hs>; };
+&usb_1_qmpphy_out { remote-endpoint = <&pdx_ss>; };
+
+// PDX215 stock overlays 6 and 12 agree on X0/X1/X2 = e6/0f/14.
+// Use only the fields supported by the upstream 7 nm Femto PHY.
+&usb_1_hsphy {
+    qcom,hs-disconnect-bp = <1743>;
+    qcom,squelch-detector-bp = <(-2090)>;
+    qcom,hs-amplitude-bp = <2670>;
+    qcom,pre-emphasis-duration-bp = <20000>;
+    qcom,pre-emphasis-amplitude-bp = <40000>;
+    qcom,hs-rise-fall-time-bp = <5430>;
+    qcom,hs-crossover-voltage-microvolt = <(-31000)>;
+    qcom,hs-output-impedance-micro-ohms = <2600000>;
+};
+
+// XQ-BC52 stock DTBO 6. DEFAULT thermal-engine uses PM8350 AMUX_THM4.
+&pmk8350_vadc {
+    channel@147 {
+        reg = <0x147>;
+        label = "assign3_therm";
+        qcom,ratiometric;
+        qcom,hw-settle-time = <200>;
+        qcom,pre-scaling = <1 1>;
+    };
+};
+
+#include "haptic.dtsi"
+#include "display.dtsi"
+#include "pdx215-reboot.dtsi"
+#include "wifi.dtsi"
+#include "led.dtsi"
+
+/* Preserve the firmware scanout mapping while MDSS joins the DMA domain. */
+&cont_splash_mem {
+	iommu-addresses = <&mdss 0x0 0xe1000000 0x0 0x2300000>;
+};
+
+&mdss {
+	memory-region = <&cont_splash_mem>;
+};
+
+&gpu {
+	status = "okay";
+};
+
+&gpu_zap_shader {
+	firmware-name = "qcom/sm8350/Sony/sagami/a660_zap.mdt";
+};
+
+/* Include KMSG_DUMP_SHUTDOWN in the existing reserved RAM records. */
+&{/reserved-memory/ramoops@ffc00000} { max-reason = <4>; };
+#include "devices.dtsi"

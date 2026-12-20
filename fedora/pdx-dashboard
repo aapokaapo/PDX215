@@ -1,0 +1,3078 @@
+#!/usr/bin/python3
+import fcntl
+import signal
+import threading
+import struct
+import collections
+import ctypes
+from concurrent.futures import ThreadPoolExecutor
+import json
+import math
+import os
+from pathlib import Path
+import re
+import select
+import socket
+import subprocess
+import sys
+import time
+import tty
+
+import cairo
+import evdev
+import psutil
+
+W, H = 1280, 548
+portrait = False
+angle = 90
+orientation_file = Path.home()/'.local/state/pdx-dashboard/orientation'
+idle_runtime = Path('/run/pdx-dashboard/idle')
+idle_defaults = (300,30,20)
+idle_settings = idle_defaults
+dim_menu = False
+limit_file = Path('/var/lib/pdx-charge/limit')
+charge_limit = 80
+limit_pending = None
+limit_confirm = False
+idle_choices = (
+    ('Sammuta näyttö', (0,30,60,120,300,600,900,1800)),
+    ('Himmennä ennen sammutusta', (0,5,10,15,30,60,120,300)),
+    ('Himmennetty kirkkaus', (10,20,30,40,50,60,70,80)))
+group_titles = {'power':'Virtasensorit','temperature':'Lämpötilat','motion':'Liikesensorit'}
+visible_groups = set(group_titles)
+mint, blue, gold = '56e2bf', '86baff', 'ffbd76'
+white, muted, panel = 'edf5fb', 'a4b7ca', '162535'
+tabs = ['Yleiskuva', 'Yhteydet', 'Podman', 'Loki', 'Anturit', 'Asetukset']
+tab_start,tab_width = 180,109
+history = [collections.deque(maxlen=65) for _ in range(3)]
+page = offset = 0
+net = {}
+pods = []
+containers = []
+collapsed_pods = set()
+restart_target = None
+restart_results = collections.deque()
+pod_error = False
+last_poll = -10
+previous = psutil.net_io_counters(pernic=True)
+stamp = time.monotonic()
+
+
+def read(path):
+    try:
+        return Path(path).read_text().strip()
+    except (OSError,UnicodeError):
+        return '–'
+
+
+battery_mode = 'idle'
+battery = '–'
+temp = '– °C'
+mem = psutil.virtual_memory()
+disk = psutil.disk_usage('/')
+freq = dsp = '–'
+
+
+def service_fd(name):
+    if os.getenv('LISTEN_PID')==str(os.getpid()):
+        names = os.getenv('LISTEN_FDNAMES','').split(':')
+        if name in names:
+            return 3+names.index(name)
+    return None
+
+
+def charge_mode(status, online, care):
+    fields = dict(pair.split('=',1) for pair in care.split() if '=' in pair)
+    if (online == '1' and all(fields.get(k)=='1' for k in
+            ('online','pause','fresh','verified')) and fields.get('limit_uA')=='0'):
+        return 'paused'
+    return {'Charging':'charging','Discharging':'discharging'}.get(status,'idle')
+
+
+def charge_sample():
+    data = ''
+    fd = service_fd('care')
+    if fd is not None:
+        try:
+            data = os.pread(fd,512,0).decode('ascii')
+        except OSError:
+            pass
+    power = Path('/sys/class/power_supply')
+    mode = charge_mode(read(power/'qcom-battmgr-bat/status'),
+                       read(power/'qcom-battmgr-usb/online'),data)
+    t = read(power/'qcom-battmgr-bat/temp')
+    temp = decimal(int(t)/10)+' °C' if t.lstrip('-').isdigit() else '– °C'
+    return mode,read(power/'qcom-battmgr-bat/capacity'),temp
+
+
+def collect_metrics():
+    # All slow sysfs and psutil calls run on the same sampling thread.
+    # Keeping it alive also preserves psutil's per-thread CPU baseline.
+    global previous, stamp
+    now = time.monotonic()
+    elapsed = max(now - stamp, .001)
+    cpu = psutil.cpu_percent()
+    current = psutil.net_io_counters(pernic=True)
+    links = psutil.net_if_stats()
+    net = {}
+    for name, addresses in psutil.net_if_addrs().items():
+        if name == 'lo' or name not in current:
+            continue
+        ips = [a.address.split('%')[0] for a in addresses if a.family in
+               (socket.AF_INET, socket.AF_INET6)]
+        cur = current[name]
+        old = previous.get(name, cur)
+        net[name] = (links[name].isup if name in links else False, ips,
+                     max(0, cur.bytes_recv-old.bytes_recv)*8e-6/elapsed,
+                     max(0, cur.bytes_sent-old.bytes_sent)*8e-6/elapsed)
+    previous, stamp = current, now
+    cores = core_stats()
+    clocks = [int(v)/1e6 for p in Path('/sys/devices/system/cpu/cpufreq').glob('policy*/scaling_cur_freq')
+              if (v := read(p)).isdigit()]
+    freq = decimal(max(clocks),2)+' GHz' if clocks else '– GHz'
+    dsp = next((read(p/'state') for p in Path('/sys/class/remoteproc').glob('*')
+                if read(p/'name') == 'cdsp'), '–')
+    return (cpu,psutil.virtual_memory(),psutil.disk_usage('/'),net,cores,freq,dsp,charge_sample())
+
+
+def sample(metrics=None):
+    global worker,last_poll,net,cores,freq,dsp,mem,disk,battery,temp,battery_mode
+    cpu,mem,disk,net,cores,freq,dsp,charge = metrics or collect_metrics()
+    for hist,value in zip(history,(cpu,mem.percent,disk.percent)):
+        hist.append(value)
+    mode,battery,temp = charge
+    if mode != battery_mode:
+        record('Akku',{'paused':'Lataustauko · varausraja saavutettu',
+                       'charging':'Latautuu','discharging':'Purkautuu',
+                       'idle':'Ei latausta'}[mode])
+    battery_mode = mode
+    now = time.monotonic()
+    if now-last_poll >= (5 if page in (0,1,2,3) or modal else 15):
+        last_poll = now
+        if not worker or not worker.is_alive():
+            worker = threading.Thread(target=refresh,daemon=True)
+            worker.start()
+
+
+worker = None
+journal = []
+
+
+def refresh():
+    global pods,containers,pod_error,journal
+    radio()
+    try:
+        def query(*args):
+            return json.loads(subprocess.check_output(
+                ['podman', *args, '--format', 'json'], timeout=3)) or []
+        pods, containers = query('pod', 'ps'), query('ps', '-a')
+        pod_error = False
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pod_error = True
+    if page==3:
+        journal = read_log()
+
+
+def color(code):
+    c.set_source_rgb(*(v/255 for v in bytes.fromhex(code)))
+
+
+def box(x, y, w, h, fill=panel, radius=18):
+    color(fill)
+    r = min(radius, h/2, w/2)
+    c.new_sub_path()
+    for i, (a, b) in enumerate(((x+w-r,y+r),(x+w-r,y+h-r),(x+r,y+h-r),(x+r,y+r))):
+        c.arc(a, b, r, (i-1)*math.pi/2, i*math.pi/2)
+    c.close_path()
+    c.fill()
+
+
+def signal_level(value):
+    try:
+        quality = int(value)
+    except (TypeError, ValueError):
+        return None
+    return (quality+24)//25 if 0 <= quality <= 100 else None
+
+
+def signal_bars(x, baseline, value):
+    level = signal_level(value)
+    if level is None:
+        label(x+9,baseline,'–',20,muted)
+        return
+    for i in range(4):
+        h = 6+5*i
+        box(x+9*i,baseline-h,6,h,mint if i<level else '45596b',2)
+
+
+# Keep device identifiers, user-supplied names and service states separate
+# from display strings. Only the rendered captions use the catalogue.
+from functools import lru_cache
+
+import gi
+gi.require_version('PangoCairo', '1.0')
+gi.require_version('Pango', '1.0')
+from gi.repository import Pango, PangoCairo
+
+
+def read_catalog():
+    file = Path(__file__).resolve().with_name('dashboard-languages.tsv')
+    if not file.is_file():
+        file = Path('/usr/local/share/pdx-dashboard/dashboard-languages.tsv')
+    codes, names, *rows = [line.split('\t') for line in file.read_text(encoding='utf-8').splitlines()]
+    if 'en' not in codes or len(set(codes)) != len(codes):
+        raise ValueError('Invalid language list')
+    catalog = {code: {} for code in codes}
+    for row in rows:
+        if not all(row) or row[0] in catalog['en']:
+            raise ValueError('Incomplete or duplicate caption')
+        for code, text in zip(codes, row, strict=True):
+            catalog[code][row[0]] = text
+    return dict(zip(codes, names, strict=True)), catalog
+
+
+languages, catalog = read_catalog()
+language = 'en'
+language_menu = False
+font_context = PangoCairo.FontMap.get_default().create_context()
+
+
+def tr(key):
+    return catalog[language].get(key, key)
+
+
+def caption(text):
+    if language == 'fi':
+        return text
+    translated = tr(text)
+    if translated != text or not text:
+        return translated
+    if text.startswith('Maks. ') and text.endswith(' anturista'):
+        return tr('Maks.') + ' ' + text.split()[1]
+    if text.startswith('Podeja '):
+        return text.replace('Podeja',tr('Podeja')).replace('Kontteja',tr('Kontteja'))
+    if text.endswith(' konttia') and text.split()[0].isdigit():
+        return tr('Kontteja') + ' ' + text.split()[0]
+    for prefix in ('Nopein ydin   ', 'Nopein   ', 'Yhteensä   ', 'Alkaa ajassa ',
+                   'Yrityksiä jäljellä  ', 'Katkaistaanko ', 'Yhdistetäänkö ',
+                   'Loki   /   ', 'Levytila   /   ', 'Termistori · '):
+        if text.startswith(prefix):
+            key = prefix.rstrip(' /·')
+            return tr(key) + text[len(key):]
+    if ' ydintä' in text:
+        return text.replace('ydintä',tr('ydintä')).replace('Kuormitus',tr('Kuormitus'))
+    if text.startswith('Akun teho   +'):
+        return tr('Akun teho')+'   '+tr('+ lataus   /   − purku')
+    if ' · ' in text:
+        return ' · '.join(tr(piece.strip()) for piece in text.split(' · '))
+    if '   ' in text:
+        key, tail = text.split('   ', 1)
+        return tr(key)+'   '+tail
+    return text
+
+
+@lru_cache(maxsize=32)
+def font(size,bold):
+    face = Pango.FontDescription()
+    face.set_family('Cantarell, Noto Sans, Noto Sans CJK SC, sans-serif')
+    face.set_weight(Pango.Weight.BOLD if bold else Pango.Weight.NORMAL)
+    face.set_absolute_size(size * Pango.SCALE)
+    return face
+
+
+def text_layout(text,size,bold):
+    layout = Pango.Layout.new(font_context)
+    layout.set_font_description(font(size,bold))
+    layout.set_single_paragraph_mode(True)
+    layout.set_text(text,-1)
+    return layout
+
+
+def label(x, y, string, size=22, fill=white, bold=False, width=0, *, raw=False, middle=False):
+    original = str(string)
+    raw = raw or isinstance(string,JournalText)
+    text = original if raw else caption(original)
+    if not text:
+        return
+    color(fill)
+    # Cairo's simple text API cannot shape Arabic or Devanagari or select
+    # a fallback font for CJK. Keep the existing fast path for basic glyphs.
+    shaped = any(ord(ch) >= 0x590 and not 0x2000 <= ord(ch) < 0x2800 for ch in text)
+    if shaped:
+        layout = text_layout(text,size,bold)
+        advance = layout.get_size()[0]/Pango.SCALE
+    else:
+        c.select_font_face('Cantarell',0,int(bold))
+        c.set_font_size(size)
+        advance = c.text_extents(text).x_advance
+    scale = 1
+    if width and advance > width:
+        if not raw and (text != original or middle) and width >= advance * .68:
+            scale = width/advance
+        elif shaped:
+            layout.set_width(int(width*Pango.SCALE))
+            layout.set_ellipsize(Pango.EllipsizeMode.END)
+            advance = layout.get_size()[0]/Pango.SCALE
+        else:
+            lo,hi = 0,len(text)
+            while lo<hi:
+                mid=(lo+hi+1)//2
+                if c.text_extents(text[:mid]+'…').x_advance<=width:
+                    lo=mid
+                else:
+                    hi=mid-1
+            text=text[:lo]+'…'
+            advance = c.text_extents(text).x_advance
+    if middle:
+        x -= advance*scale/2
+    if scale!=1:
+        c.save()
+        c.translate(x,y)
+        c.scale(scale,scale)
+        x=y=0
+    if shaped:
+        c.move_to(x,y-layout.get_baseline()/Pango.SCALE)
+        PangoCairo.show_layout(c,layout)
+    else:
+        c.move_to(x,y)
+        c.show_text(text)
+    if scale!=1:
+        c.restore()
+
+
+def language_choices():
+    cols = 2 if portrait else 5
+    gap = 12
+    margin = 20 if portrait else 36
+    width = (W-2*margin-(cols-1)*gap)/cols
+    height = 166 if portrait else 152
+    for i,code in enumerate(languages):
+        row,col = divmod(i,cols)
+        yield code, margin+col*(width+gap), 169+row*(height+gap), width, height
+
+
+def draw_languages():
+    box(20,88,121,59,'284257',14)
+    centered(80,126,'‹  Takaisin',19,mint,108)
+    label(162,130,'Kieli',28,white,True)
+    for code,x,y,w,h in language_choices():
+        active = code==language
+        box(x,y,w,h,'254841' if active else panel,18)
+        centered(x+w/2,y+h/2-9,languages[code],24,mint if active else white,w-14)
+        centered(x+w/2,y+h/2+32,code.upper(),18,mint if active else muted)
+        if active:
+            c.save()
+            color(mint)
+            c.set_line_width(3)
+            c.move_to(x+w-37,y+24)
+            c.rel_line_to(6,6)
+            c.rel_line_to(12,-13)
+            c.stroke()
+            c.restore()
+
+
+devices = {}
+wireless = {}
+mobile_interfaces = {}
+link_speeds = {}
+mobile_kinds = ("gsm","cdma","wwan")
+cores = []
+logs = []
+modal = None
+transition = None
+notice = ''
+notice_until = 0
+pending = None
+events = collections.deque(maxlen=50)
+top, bottom = 152, 506
+
+
+def orient(degrees):
+    global angle,portrait,W,H,top,bottom,offset,transition
+    angle = degrees
+    portrait = angle in (0,180)
+    W,H,top,bottom = (548,1280,165,1172) if portrait else (1280,548,152,506)
+    offset,transition = 0,None
+
+
+def load_settings():
+    global charge_limit
+    value = read(limit_file)
+    charge_limit = int(value) if re.fullmatch(r'[5-9][05]|100',value) else 80
+    global visible_groups,idle_settings,idle_defaults,language
+    code = read(orientation_file.with_name('language'))
+    language = code if code in languages else 'en'
+    # Read the original two-position preference as well.
+    saved = read(orientation_file)
+    orient({'landscape':90,'90':90,'180':180,'270':270}.get(saved,0))
+    try:
+        groups = json.loads(read(orientation_file.with_name('sensors.json')))
+    except ValueError:
+        groups = None
+    visible_groups = (set(groups) if isinstance(groups,list) and
+                      all(isinstance(k,str) and k in group_titles for k in groups)
+                      else set(group_titles))
+    config = dict(re.findall(r'^PDX_(IDLE|DIM)_SECONDS=([0-9]{1,5})$',
+                             read('/etc/pdx-idle.conf'),re.M))
+    timeout = int(config.get('IDLE',300))
+    lead = int(config.get('DIM',30))
+    if timeout==0 or 10<=timeout<=86400:
+        idle_defaults = timeout,min(lead,timeout//2),20
+    idle_settings = idle_defaults
+    try:
+        timeout,lead,percent = map(int,read(orientation_file.with_name('idle')).split())
+        if (timeout==0 or 10<=timeout<=86400) and 0<=lead<=timeout//2 and 5<=percent<=90:
+            idle_settings = timeout,lead,percent
+    except ValueError:
+        pass
+
+
+def save_setting(path,value):
+    try:
+        path.parent.mkdir(parents=True,exist_ok=True)
+        tmp = path.with_suffix('.tmp')
+        tmp.write_text(value+'\n')
+        tmp.replace(path)
+    except OSError:
+        report('Asetusta ei voitu tallentaa')
+        return False
+    return True
+
+
+def rotate(degrees):
+    if angle!=degrees and save_setting(orientation_file,str(degrees)):
+        orient(degrees)
+
+
+def toggle_group(key):
+    global visible_groups,sensor_due
+    groups = visible_groups ^ {key}
+    if save_setting(orientation_file.with_name('sensors.json'),json.dumps(sorted(groups))):
+        visible_groups = groups
+        sensor_due = 0
+
+
+def idle_text(settings):
+    return ' '.join(map(str,settings))
+
+
+def set_idle(settings):
+    global idle_settings
+    path = orientation_file.with_name('idle')
+    if save_setting(path,idle_text(settings)):
+        if save_setting(idle_runtime,idle_text(settings)):
+            idle_settings = settings
+        else:
+            save_setting(path,idle_text(idle_settings))
+
+
+def time_label(seconds):
+    if not seconds:
+        return 'Pois'
+    if seconds%60==0:
+        return f'{seconds//60} min'
+    if seconds<60:
+        return f'{seconds} s'
+    return f'{seconds//60} min {seconds%60} s'
+
+
+def touch_point(x,y,xmax,ymax):
+    u,v = x/xmax,y/ymax
+    for _ in range(angle//90):
+        u,v = v,1-u
+    return min(W-1,u*W),min(H-1,v*H)
+
+
+def screen_transform(ctx):
+    ctx.identity_matrix()
+    ctx.translate(1096 if angle in (90,180) else 0,2560 if angle in (180,270) else 0)
+    ctx.rotate(math.radians(angle))
+    ctx.scale(2,2)
+
+
+def output(*args):
+    try:
+        return subprocess.check_output(args, timeout=2, text=True,
+            env=dict(os.environ, LC_ALL='C'), stderr=subprocess.DEVNULL).splitlines()
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return []
+
+
+def wifi_rates(lines):
+    rates = {}
+    for line in lines:
+        fields = line.split()
+        if len(fields)<4 or fields[0] not in ('rx','tx') or fields[1]!='bitrate:':
+            continue
+        factor = {'MBit/s':1,'GBit/s':1000,'kBit/s':.001}.get(fields[3])
+        try:
+            if factor and 0<float(fields[2])<1e6:
+                rates[fields[0]] = float(fields[2])*factor
+        except ValueError:
+            continue
+    return rates
+
+
+def radio():
+    shown = modal
+    if shown and shown[0]=='wifi':
+        ids = output('nmcli','-g','GENERAL.CON-UUID','device','show','wlp1s0')
+        if shown[1]['uid'] and ids != [shown[1]['uid']] and modal is shown:
+            share_results.append((shown,None))
+    devices = {}
+    wireless = {}
+    for line in output('nmcli','-t','-f','DEVICE,TYPE,STATE','device','status'):
+        fields = line.split(':',2)
+        if len(fields)==3:
+            name, kind, state = fields
+            devices[name] = (kind,state)
+    for line in output('nmcli','-t','-e','no','-f','IN-USE,SSID,SIGNAL,DEVICE',
+                       'device','wifi','list','--rescan','no'):
+        if line.startswith('*:'):
+            fields = line[2:].rsplit(':',2)
+            if len(fields)==3:
+                ssid, strength, name = fields
+                wireless[name] = (ssid or 'Wi-Fi',strength)
+    interfaces = {}
+    speeds = {}
+    stats = psutil.net_if_stats()
+    for name,(kind,state) in devices.items():
+        if kind=='ethernet' and name in stats and stats[name].isup and stats[name].speed>0:
+            speeds[name] = {'link':stats[name].speed}
+        if kind=='wifi' and state.startswith('connected'):
+            speeds[name] = wifi_rates(output('iw','dev',name,'link'))
+            if output('nmcli','-g','GENERAL.CONNECTION','dev','show',name)==['pdx-hotspot']:
+                wireless[name] = ('AP · Xperia-PDX215',None)
+        if kind in mobile_kinds:
+            iface = output('nmcli','-g','GENERAL.IP-IFACE','dev','show',name)
+            if iface and iface[0] and iface[0]!='--':
+                interfaces[name] = iface[0]
+            wireless[name] = ('Mobiilidata',None)
+            paths = output('nmcli','-g','GENERAL.UDI','dev','show',name)
+            if paths and paths[0].startswith('/org/freedesktop/ModemManager1/Modem/'):
+                quality = output('busctl','get-property','org.freedesktop.ModemManager1',
+                    paths[0],'org.freedesktop.ModemManager1.Modem','SignalQuality')
+                fields = quality[0].split() if quality else []
+                strength = fields[1] if len(fields)==3 and fields[2]=='true' else None
+                operator = output('busctl','--json=short','get-property',
+                    'org.freedesktop.ModemManager1',paths[0],
+                    'org.freedesktop.ModemManager1.Modem.Modem3gpp','OperatorName')
+                try:
+                    carrier = json.loads(operator[0])['data']
+                except (ValueError,TypeError,KeyError,IndexError):
+                    carrier = None
+                wireless[name] = (carrier or 'Mobiilidata',strength)
+
+
+    globals().update(devices=devices,wireless=wireless,mobile_interfaces=interfaces,link_speeds=speeds)
+
+
+class JournalText(str):
+    # A user or service may supply a string that happens to match a caption.
+    pass
+
+
+def read_log():
+    lines = []
+    for raw in output('journalctl','--user','-b','-q','-n','90','-o','json',
+                      '-g','^(?!.*podman-[0-9]+[.]scope)',
+                      '--output-fields=MESSAGE,SYSLOG_IDENTIFIER,PRIORITY'):
+        try:
+            entry = json.loads(raw)
+            message = entry['MESSAGE']
+            if not isinstance(message,str) or 'podman-' in message and '.scope' in message:
+                continue
+            lines.append((int(entry['__REALTIME_TIMESTAMP'])/1e6,
+                          JournalText(entry.get('SYSLOG_IDENTIFIER','Fedora')),
+                          JournalText(' '.join(message.split())[:300]),int(entry.get('PRIORITY',6))))
+        except (ValueError,TypeError,KeyError):
+            continue
+    return lines
+
+
+def get_log():
+    global logs
+    logs = current_log()
+
+
+def current_log():
+    return sorted(list(events)+journal, key=lambda a:a[0], reverse=True)[:100]
+
+
+log_target = log_worker = None
+log_due = 0
+log_results = collections.deque(maxlen=1)
+log_status = ''
+log_lines = []
+log_rows = []
+log_width = 0
+pod_offset = 0
+
+
+def select_container(target):
+    global log_target,log_due,log_lines,log_rows,log_status,offset,pod_offset,transition
+    if target:
+        pod_offset = offset
+    log_target = target
+    log_lines,log_rows = [],[]
+    log_status = 'Luetaan lokia…'
+    offset = 0 if target else min(pod_offset,limit())
+    log_due,transition = 0,None
+
+
+def read_container_log(target):
+    # Keep both stdout and stderr. Never use a container name as an option.
+    cid = target[0]
+    lines = []
+    status = 'Kontin lokia ei voitu lukea'
+    try:
+        if re.fullmatch('[0-9a-f]{64}',cid):
+            result = subprocess.run(['podman','logs','--timestamps','--tail','100',cid],
+                                    stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
+                                    timeout=4,check=True)
+            for raw in reversed(result.stdout.splitlines()[-100:]):
+                text = raw[:8192].decode('utf-8','replace')
+                text = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]','',text)
+                text = ' '.join(''.join(ch if ch.isprintable() else ' ' for ch in text).split())
+                stamp = re.match(r'\d{4}-(\d\d)-(\d\d)T(\d\d:\d\d:\d\d)\S* ',text)
+                when = ''
+                if stamp:
+                    month,day,clock = stamp.groups()
+                    when = f'{day}.{month}.  {clock}'
+                    text = text[stamp.end():]
+                if text:
+                    lines.append((when,text[:1024]+('…' if len(text)>1024 else '')))
+            status = '' if lines else 'Kontin loki on tyhjä'
+    except (OSError,subprocess.SubprocessError):
+        pass
+    log_results.append((target,lines,status))
+
+
+def restart_container(target):
+    cid,name = target
+    result = 'Käynnistys epäonnistui'
+    try:
+        if not re.fullmatch('[0-9a-f]{64}',cid):
+            return
+        command = ['podman','restart',cid]
+        subprocess.run(command,check=True,timeout=420,stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL)
+        result = 'Käynnistetty uudelleen'
+    except subprocess.TimeoutExpired:
+        result = 'Aikakatkaisu, tarkista tila'
+    except (OSError,ValueError,subprocess.SubprocessError):
+        pass
+    finally:
+        restart_results.append((target,result))
+
+
+def begin_restart(target):
+    global restart_target
+    if restart_target or pod_error:
+        return
+    if not any((item.get('Id') or item.get('ID'))==target[0] and not item.get('IsInfra')
+               for item in containers):
+        report('Kontti ei ole enää saatavilla')
+        return
+    restart_target = target
+    threading.Thread(target=restart_container,args=(target,),daemon=True).start()
+
+
+def poll_container(now):
+    global log_worker,log_due,log_lines,log_width,log_status
+    changed = False
+    if log_results:
+        target,lines,status = log_results.pop()
+        if target is log_target and (lines!=log_lines or status!=log_status):
+            log_lines,log_status,log_width = lines,status,0
+            changed = True
+    if log_target and now>=log_due and (log_worker is None or not log_worker.is_alive()):
+        log_due = now+3
+        log_worker = threading.Thread(target=read_container_log,args=(log_target,),daemon=True)
+        log_worker.start()
+    return changed
+
+
+def wrap_log():
+    global log_width,log_rows
+    if log_width==W:
+        return
+    log_width = W
+    log_rows = []
+    c.select_font_face('Cantarell',0,0)
+    c.set_font_size(19)
+    width = 466 if portrait else 975
+    for when,message in log_lines:
+        lines = []
+        while message:
+            lo,hi = 1,len(message)
+            while lo<hi:
+                n = (lo+hi+1)//2
+                if c.text_extents(message[:n]).x_advance<=width:
+                    lo = n
+                else:
+                    hi = n-1
+            split = message.rfind(' ',0,lo+1) if lo<len(message) else -1
+            n = split if split>lo//2 else lo
+            lines.append(message[:n])
+            message = message[n:].lstrip()
+        log_rows.append((when,lines))
+
+
+last_states = {}
+
+
+def record(source,message):
+    events.append((time.time(),source,message,5))
+
+
+def observe():
+    global last_states
+    states = {}
+    for name,(up,ips,rx,tx) in net.items():
+        state = 'Yhdistetty' if up else 'Ei yhteyttä'
+        states[name] = state + '   ' + '  '.join(ip for ip in ips if ':' not in ip)
+    states['Podman'] = 'Ei yhteyttä' if pod_error else f'Podeja {len(pods)}  ·  Kontteja {len(containers)}'
+    if not pod_error:
+        for item in pods+containers:
+            name = item.get('Name') or ', '.join(item.get('Names') or [])
+            states['Podman / '+name] = item.get('State') or item.get('Status') or '–'
+    if dsp!='–':
+        states['Hexagon'] = 'CDSP  ·  '+dsp
+    for key,value in states.items():
+        if last_states.get(key)!=value:
+            record(key,value)
+    for key in last_states.keys()-states.keys():
+        record(key,'Poistui')
+    last_states = states
+
+
+def report(message):
+    global notice,notice_until
+    notice,notice_until = message,time.monotonic()+5
+    record('Kojelauta',message)
+
+
+def action(name):
+    kind,state = devices.get(name,('',''))
+    if name == 'usb0' or kind not in ('ethernet','wifi','gsm','cdma'):
+        return None
+    return {'connected':'disconnect','disconnected':'connect'}.get(state)
+
+
+def change_link(name,op):
+    global pending
+    if pending or not op or action(name)!=op:
+        report('Liitännän tila muuttui')
+        return
+    try:
+        proc = subprocess.Popen(['nmcli','--wait','20','device',op,name],
+            stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        pending = (name,op,proc)
+        report(name+'  ·  Odotetaan verkkoa…')
+    except OSError:
+        report('NetworkManager ei vastaa')
+
+
+def finish_link():
+    global pending,last_poll
+    if not pending or pending[2].poll() is None:
+        return False
+    name,op,proc = pending
+    pending = None
+    last_poll = -10
+    result = ('Yhdistetty' if op=='connect' else 'Katkaistu') if not proc.returncode else 'Toiminto epäonnistui'
+    report(name+'  ·  '+result)
+    return True
+
+
+def core_stats():
+    cores = []
+    for i,load in enumerate(psutil.cpu_percent(percpu=True)):
+        p = Path(f'/sys/devices/system/cpu/cpu{i}/cpufreq')
+        def ghz(key):
+            value = read(p/key)
+            return decimal(int(value)/1e6,2) if value.isdigit() else '–'
+        cores.append((load,ghz('scaling_cur_freq'),ghz('cpuinfo_max_freq')))
+    return cores
+
+
+# Keep sysfs transactions out of the touch/render loop.
+sensor_values = {}
+sensor_series = collections.defaultdict(lambda: collections.deque(maxlen=30))
+sensor_results = collections.deque(maxlen=1)
+sensor_worker = None
+sensor_due = motion_due = 0
+ssc_online = False
+sensor_groups = (
+    ('Akku', 'qcom-battmgr-bat'), ('Suoritin', 'cpu'), ('Grafiikka', 'gpu'),
+    ('Wi-Fi', 'ath11k'), ('Muisti', 'mem-'), ('NPU', 'nspss'),
+    ('Modeemipiiri', 'modem'), ('Kamerapiiri', 'cam'), ('Video', 'video-'),
+    ('Virranhallinta', 'pm'), ('CPU-klusterit', 'cluster'), ('AOSS', 'aoss'),
+    ('Termistori · assign3', 'assign3'), ('USB-lämpötila', 'qcom-battmgr-usb'))
+
+
+def sensor_readings(root=Path('/sys'),groups=None):
+    def number(path, scale):
+        try:
+            return int(read(path))/scale
+        except ValueError:
+            return None
+
+    values = {}
+    power = root/'class/power_supply'
+    sources = [('Akun teho','bat'),('USB-tulo','usb')]
+    for title,device in sources if groups is None or 'power' in groups else ():
+        path = power/('qcom-battmgr-'+device)
+        v = number(path/'voltage_now',1e6)
+        a = number(path/'current_now',1e6)
+        if device=='usb' and read(path/'online')!='1':
+            v = a = None
+        watts = v*a if a is not None and v is not None else None
+        detail = decimal(v,2)+' V  ·  '+decimal(a*1000,0)+' mA' if watts is not None else 'Ei mittausta'
+        values[title] = (watts,'W',detail)
+
+    if groups is not None and 'temperature' not in groups:
+        return values
+    temps = {}
+    for path in (root/'class/thermal').glob('thermal_zone*'):
+        name = read(path/'type')
+        temps[name] = number(path/'temp',1000)
+    for path in (root/'class/hwmon').glob('hwmon*'):
+        if read(path/'name')=='ath11k_hwmon':
+            temps['ath11k'] = number(path/'temp1_input',1000)
+    for path in (root/'bus/iio/devices').glob('iio:device*/in_temp_assign3_therm_input'):
+        temps['assign3'] = number(path,1000)
+    for title,prefix in sensor_groups:
+        matches = [(v,k) for k,v in temps.items() if k.startswith(prefix)
+                   and v is not None and -40 < v < 150]
+        value = None
+        detail = 'Ei mittausta'
+        if matches:
+            value,key = max(matches)
+            detail = key.removesuffix('-thermal')
+            if len(matches)>1:
+                detail = f'Maks. {len(matches)} anturista'
+        elif temps.get(prefix)==-40:
+            detail = 'Epäluotettava lukema'
+        values[title] = (value,'°C',detail)
+    return values
+
+
+ssc_tool = '/usr/local/libexec/pdx-ssc/ssccli'
+ssc_types = {
+    'light': ('Valaistus','lx'),
+    'proximity': ('Lähitunnistin','near'),
+    'accelerometer': ('Kiihtyvyys','m/s²'),
+    'gyroscope': ('Gyroskooppi','rad/s'),
+    'magnetometer': ('Magneettikenttä','µT'),
+    'compass': ('Kompassi','°'),
+}
+ssc_worker = None
+ssc_until = 0
+ssc_latest = {}
+
+
+def ssc_value(kind,line):
+    _,sep,data = line.partition(' sensor measurement: ')
+    if not sep:
+        return None
+    fields = data.split()
+    if not fields:
+        return None
+    if kind=='proximity':
+        return {'NEAR':(1,'Lähellä'),'FAR':(0,'Kaukana')}.get(fields[0])
+    try:
+        if kind in ('light','compass'):
+            value = float(fields[0])
+            if not math.isfinite(value) or value<0:
+                return None
+            return value,'Ympäristön valo' if kind=='light' else 'Suunta-arvio'
+        # libssc passes the gyro vector unchanged. Sony sns_gyro.proto
+        # specifies radians/s despite the incorrect m/s suffix in ssccli.
+        xyz = [float(field[2:]) for key,field in zip('XYZ',fields)
+               if field.startswith(key+'=')]
+        if len(xyz)!=3 or not math.isfinite(math.hypot(*xyz)):
+            return None
+        return math.hypot(*xyz),tuple(xyz)
+    except ValueError:
+        return None
+
+
+def ssc_stream():
+    # Keep one subscription per sensor while the panel is visible. Avoid
+    # short polling sessions, since light and proximity report changes only.
+    children = {}
+    buffers = {}
+    ssc_latest.clear()
+    try:
+        for kind in ssc_types:
+            proc = subprocess.Popen([ssc_tool,'--sensor='+kind,'--timeout=600'],
+                                    stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                                    env=dict(os.environ,LC_ALL='C.UTF-8'))
+            children[proc.stdout] = (kind,proc)
+            buffers[proc.stdout] = b''
+        while children and time.monotonic()<ssc_until:
+            for stream in select.select(list(children),[],[],.25)[0]:
+                kind,proc = children[stream]
+                chunk = os.read(stream.fileno(),8192)
+                if not chunk:
+                    ssc_latest.pop(kind,None)
+                    proc.wait()
+                    del children[stream]
+                    continue
+                lines = (buffers[stream]+chunk).split(b'\n')
+                buffers[stream] = lines.pop()[-1024:]
+                for line in lines:
+                    item = ssc_value(kind,line.decode(errors='replace'))
+                    if item:
+                        ssc_latest[kind] = (time.monotonic(),item)
+    except OSError:
+        pass
+    finally:
+        for _,proc in children.values():
+            proc.terminate()
+        for _,proc in children.values():
+            try:
+                proc.wait(timeout=.5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        ssc_latest.clear()
+
+
+def ensure_ssc_stream():
+    global ssc_worker,ssc_until,ssc_online
+    online = any(read(p/'name')=='slpi' and read(p/'state')=='running'
+                 for p in Path('/sys/class/remoteproc').glob('remoteproc*'))
+    now = time.monotonic()
+    if online and os.access(ssc_tool,os.X_OK):
+        ssc_until = now+3
+        if ssc_worker is None or not ssc_worker.is_alive():
+            ssc_worker = threading.Thread(target=ssc_stream,daemon=True)
+            ssc_worker.start()
+    ssc_online = online
+
+
+
+def motion_readings(now,online):
+    values = {}
+    for kind,(name,unit) in ssc_types.items():
+        value,detail = None,'Odotetaan mittausta' if online else 'SLPI ei käynnissä'
+        sample = ssc_latest.get(kind)
+        if online and sample and (kind in ('light','proximity') or now-sample[0]<4):
+            value,detail = sample[1]
+        values[name] = (value,unit,detail)
+    return values
+
+
+def poll_sensors(now):
+    global sensor_worker,sensor_due,motion_due
+    if not visible_groups:
+        return False
+    if sensor_due<=now and (sensor_worker is None or not sensor_worker.is_alive()):
+        if now-sensor_due>2:
+            sensor_results.clear()
+            sensor_series.clear()
+            sensor_values.clear()
+        sensor_due = now+1
+        sensor_worker = threading.Thread(target=read_slow_sensors,daemon=True)
+        sensor_worker.start()
+    if 'motion' not in visible_groups or now<motion_due:
+        return False
+    motion_due = now+.1
+    update_sensors(motion_readings(now,ssc_online))
+    return True
+
+
+def read_slow_sensors():
+    groups = visible_groups
+    if 'motion' in groups:
+        ensure_ssc_stream()
+    sensor_results.append(sensor_readings(groups=groups))
+
+
+def update_sensors(values):
+    sensor_values.update(values)
+    for name,(value,unit,detail) in values.items():
+        if name in vectors:
+            for axis,v in zip('XYZ',detail if value is not None else (None,)*3):
+                sensor_series[name,axis].append(v)
+        elif unit in ('lx','W'):
+            sensor_series[name].append(value)
+
+
+vectors = ('Kiihtyvyys','Gyroskooppi','Magneettikenttä')
+indicators = ('Kompassi','Lähitunnistin','Valaistus')
+power_cards = ('Akun teho','USB-tulo')
+temperatures = ('Lämpötilat',)
+
+
+def trace(x,y,width,series,ink,minimum):
+    valid = [v for v in series if v is not None]
+    if not valid:
+        return
+    lo,hi = min(valid),max(valid)
+    span = max(hi-lo,minimum)
+    color(ink)
+    c.new_path()
+    c.set_line_width(2)
+    gap = True
+    for i,v in enumerate(reversed(series)):
+        if v is None:
+            gap = True
+            continue
+        px = x+width-i*width/(series.maxlen-1)
+        py = y-32*(v-(lo+hi)/2)/span
+        (c.move_to if gap else c.line_to)(px,py)
+        gap = False
+        if not i:
+            box(px-3,py-3,6,6,ink,3)
+            color(ink)
+            c.move_to(px,py)
+    c.stroke()
+
+
+def compass_needle(x,y,degrees):
+    c.new_path()
+    c.save()
+    c.translate(x,y)
+    color(muted)
+    c.set_line_width(1.5)
+    c.arc(0,0,43,0,math.tau)
+    c.stroke()
+    for i in range(24):
+        c.move_to(0,-42)
+        c.line_to(0,-35 if i%6==0 else -39)
+        c.stroke()
+        c.rotate(math.tau/24)
+    # North relative to the device heading, clockwise-positive azimuth.
+    c.rotate(-math.radians(degrees))
+    for ink in (mint,'587086'):
+        color(ink)
+        c.move_to(0,-34)
+        c.line_to(8,0)
+        c.line_to(-8,0)
+        c.close_path()
+        c.fill()
+        c.rotate(math.pi)
+    color(white)
+    c.arc(0,0,4,0,math.tau)
+    c.fill()
+    c.restore()
+
+
+def sensor_card(x,y,name):
+    value,unit,detail = sensor_values.get(name,(None,'','Odotetaan mittausta'))
+    if name in vectors:
+        box(x,y,393,218)
+        label(x+17,y+32,name,23,white,True)
+        label(x+309,y+31,unit,18,muted)
+        for i,(axis,ink) in enumerate(zip('XYZ',(mint,blue,gold))):
+            cy = y+68+53*i
+            label(x+18,cy+7,axis,19,ink,True)
+            box(x+50,cy,214,1,'304559',0)
+            trace(x+50,cy,214,sensor_series[name,axis],ink,
+                  {'m/s²':.5,'rad/s':.03,'µT':1}.get(unit,1))
+            result = '–' if value is None else decimal(detail[i],3 if unit=='rad/s' else 2)
+            label(x+282,cy+8,result,21,ink,True,106)
+        return
+    power = name in power_cards
+    box(x,y,597 if power else 393,112)
+    label(x+18,y+36,name,23,white,True,315)
+    if value is None:
+        label(x+18,y+80,detail,18,muted)
+    elif unit=='near':
+        ink = mint if value else muted
+        label(x+18,y+85,'On' if value else 'Off',32,ink,True)
+        box(x+290,y+37,78,38,ink if value else '405569',19)
+        box(x+(334 if value else 294),y+41,30,30,panel if value else white,15)
+    elif unit=='°':
+        label(x+18,y+84,decimal(value%360,1)+'°',30,mint,True)
+        label(x+155,y+81,'Pohjoinen',17,mint)
+        compass_needle(x+324,y+56,value)
+    elif power:
+        label(x+18,y+79,detail,18,muted,False,249)
+        trace(x+272,y+56,145,sensor_series[name],blue,1)
+        label(x+440,y+65,decimal(value,2)+' W',24,blue,True,150)
+    else:
+        label(x+18,y+82,decimal(value,0)+' lx',26,mint,True,180)
+        trace(x+205,y+56,164,sensor_series[name],mint,3)
+
+
+def temperature_card(y):
+    box(36,y,1207,218)
+    label(54,y+35,'Lämpötilat',24,white,True)
+    label(320,y+34,'Ryhmän korkein lukema',18,muted)
+    for i,(title,_) in enumerate(sensor_groups):
+        x = 54+295*(i%4)
+        baseline = y+75+41*(i//4)
+        value = sensor_values.get(title,(None,))[0]
+        label(x,baseline,title,19,muted,False,176)
+        label(x+183,baseline,'–' if value is None else decimal(value,1)+' °C',20,white,True,103)
+
+
+def connections():
+    # qrtr0 is a control port. Prefer its IP interface over the raw IPA counters.
+    result = net.copy()
+    modems = [n for n,(kind,_) in devices.items() if kind in mobile_kinds]
+    if modems == ['qrtr0']:
+        mux = [n for n in net if n.startswith('qmapmux')]
+        iface = mobile_interfaces.get('qrtr0')
+        if iface not in net or iface in ('qrtr0','rmnet_ipa0'):
+            iface = mux[0] if len(mux)==1 else 'rmnet_ipa0'
+        values = result.pop(iface,(False,[],0,0))
+        result.pop('rmnet_ipa0',None)
+        active = devices['qrtr0'][1].split(' ')[0]=='connected'
+        result['qrtr0'] = (True,*values[1:]) if active else (False,[],0,0)
+    return result
+
+
+def rate(mbps):
+    for factor,unit in ((1e3,'Gbit/s'),(1,'Mbit/s'),(.001,'kbit/s'),(.000001,'bit/s')):
+        if mbps>=factor:
+            value = mbps/factor
+            return decimal(value,1 if value<100 and unit!='bit/s' else 0)+' '+unit
+    return '0 bit/s'
+
+
+def rows():
+    return view_rows(page)
+
+
+def pod_rows(pod_list,container_list):
+    # Podman ps may return an empty PodName even when Pod has the full ID.
+    groups = {}
+    names = {}
+    for pod in pod_list:
+        name = pod.get('Name') or '–'
+        key = pod.get('Id') or pod.get('ID') or name
+        names[name] = key
+        groups[key] = (name,pod.get('Status') or '–',[])
+    standalone = []
+    for item in container_list:
+        cid = item.get('Id') or item.get('ID')
+        name = ', '.join(item.get('Names') or []) or (cid or '–')[:12]
+        row = ('Kontti',name,item.get('State') or '–',cid,bool(item.get('IsInfra')))
+        pod_name = item.get('PodName')
+        key = item.get('Pod') or names.get(pod_name,pod_name)
+        if not key:
+            standalone.append(row)
+            continue
+        # A pod may start between the two Podman queries.
+        if key not in groups:
+            groups[key] = (pod_name or key[:12],'–',[])
+        groups[key][2].append(row)
+    result = []
+    def add_group(kind,name,status,members):
+        result.append((kind,name,status,None,len(members)))
+        if (kind,name) not in collapsed_pods:
+            result.extend(sorted(members,key=lambda row:row[1].casefold()))
+    for name,status,members in sorted(groups.values(),key=lambda g:g[0].casefold()):
+        add_group('Podi',name,status,members)
+    if standalone:
+        add_group('Ryhmä','Itsenäiset kontit','',standalone)
+    return result
+
+
+def view_rows(view):
+    if view==3:
+        return logs if page==3 else current_log()
+    if view==4:
+        groups = []
+        if 'power' in visible_groups:
+            groups.append(power_cards)
+        if 'temperature' in visible_groups:
+            groups.append(temperatures)
+        if 'motion' in visible_groups:
+            groups.extend((vectors,indicators))
+        if portrait:
+            return [(name,) for group in groups for name in group]
+        return groups
+    if view==1:
+        return [(name,*values) for name,values in connections().items()]
+    if view!=2:
+        return []
+    if log_target:
+        return log_rows
+    if pod_error:
+        return []
+    return pod_rows(pods,containers)
+
+
+def height(row):
+    return row_height(page,row)
+
+
+def row_height(page,row):
+    if page==2 and log_target:
+        return (70 if portrait else 42)+26*len(row[1])
+    if page==2 and row[0]!='Kontti':
+        return 80 if portrait else 72
+    if portrait:
+        if page==4:
+            if row==temperatures:
+                return 386
+            return 108 if row[0] in power_cards else 295 if row[0] in vectors else 158
+        if page==1:
+            return 213+31*max(1,len(row[2]))
+        return 111 if page==3 else 107
+    if page==4:
+        return 230 if row in (vectors,temperatures) else 124
+    if page==1:
+        return max(146,80+30*len(row[2]))
+    return 69 if page==3 else 88
+
+
+def limit():
+    return scroll_limit(page,rows())
+
+
+def layout(scroll):
+    items = rows()
+    return visible_rows(page,items,scroll,scroll_limit(page,items))
+
+
+def scroll_limit(page,items):
+    return max(0,sum(row_height(page,item) for item in items)-(bottom-top))
+
+
+def visible_rows(page,items,scroll,maximum):
+    y = top-min(scroll,maximum)
+    for item in items:
+        h = row_height(page,item)
+        if y+h>top and y<bottom:
+            yield y,h,item
+        y += h
+
+
+def icon(name, x, y, size=28, ink=white):
+    """Single-colour marks on a 32-unit grid."""
+    c.new_path()
+    c.save()
+    c.translate(x, y)
+    c.scale(size/32, size/32)
+    color(ink)
+    c.set_line_width(2.3)
+    c.set_line_cap(cairo.LINE_CAP_ROUND)
+    c.set_line_join(cairo.LINE_JOIN_ROUND)
+
+    def line(*points):
+        c.move_to(*points[0])
+        for point in points[1:]:
+            c.line_to(*point)
+        c.stroke()
+
+    def circle(cx, cy, r):
+        c.arc(cx, cy, r, 0, math.tau)
+        c.stroke()
+
+    if name == 'rotate':
+        line((10,7),(22,7),(22,25),(10,25),(10,7))
+        line((3,19),(3,10),(6,7))
+        line((1,15),(3,19),(6,16))
+        line((29,13),(29,22),(26,25))
+        line((26,16),(29,13),(31,17))
+    elif name == 'restart':
+        c.arc(16,16,11,0,math.tau-.55)
+        c.stroke()
+        line((18,10),(26,10),(26,2))
+    elif name == 'folded':
+        line((11,6),(21,16),(11,26))
+    elif name == 'expanded':
+        line((6,11),(16,21),(26,11))
+    elif name == 'settings':
+        for yy,xx in ((7,11),(16,22),(25,14)):
+            line((3,yy),(xx-3,yy))
+            line((xx+3,yy),(29,yy))
+            circle(xx,yy,3)
+    elif name == 'overview':
+        for xx in (4,18):
+            for yy in (4,18):
+                c.rectangle(xx,yy,10,10)
+        c.stroke()
+    elif name == 'journal':
+        for yy in (7,16,25):
+            line((4,yy),(6,yy))
+            line((12,yy),(28,yy))
+    elif name == 'cpu':
+        for k in (9,16,23):
+            line((k,2),(k,6))
+            line((k,26),(k,30))
+            line((2,k),(6,k))
+            line((26,k),(30,k))
+        c.rectangle(6,6,20,20)
+        c.rectangle(12,12,8,8)
+        c.stroke()
+    elif name == 'ram':
+        line((2,8),(30,8),(30,24),(20,24),(20,21),(16,21),(16,24),(2,24),(2,8))
+        for k in (6,12,18,24):
+            line((k,13),(k,17))
+    elif name == 'disk':
+        line((2,18),(6,6),(26,6),(30,18),(30,26),(2,26),(2,18),(30,18))
+        line((7,22),(10,22))
+        line((24,22),(25,22))
+    elif name == 'net':
+        for r in (6,12,18):
+            c.arc(16,25,r,-2.36,-.78)
+            c.stroke()
+        circle(16,25,1)
+    elif name == 'cell':
+        circle(16,12,2)
+        for radius in (7,12):
+            for angle in (0,math.pi):
+                c.arc(16,12,radius,angle-.75,angle+.75)
+                c.stroke()
+        line((10,30),(16,14),(22,30))
+        line((13,25),(19,25))
+    elif name == 'ethernet':
+        line((3,5),(29,5),(29,22),(22,22),(22,27),(10,27),(10,22),(3,22),(3,5))
+        for pin in (10,14,18,22):
+            line((pin,6),(pin,12))
+    elif name == 'usb':
+        line((16,27),(16,3),(12,8),(20,8),(16,3))
+        line((16,23),(7,16),(7,13))
+        circle(7,11,2)
+        line((16,19),(25,13),(25,10))
+        c.rectangle(23,6,4,4)
+        c.fill()
+        circle(16,28,2)
+    elif name == 'vpn':
+        line((16,2),(28,7),(27,17),(23,24),(16,30),(9,24),(5,17),(4,7),(16,2))
+        line((11,15),(15,19),(22,12))
+    elif name == 'mesh':
+        line((8,22),(15,9),(17,9),(24,22),(8,22))
+        for point in ((16,6),(6,24),(26,24)):
+            circle(*point,3)
+    elif name == 'bridge':
+        line((3,26),(3,12),(29,12),(29,26))
+        line((9,8),(9,23),(13,23))
+        line((23,8),(23,23),(19,23))
+    elif name == 'link':
+        for a in (3,17):
+            c.rectangle(a,10,12,12)
+            c.stroke()
+        line((10,16),(22,16))
+    elif name == 'pod':
+        line((16,2),(29,9),(29,23),(16,30),(3,23),(3,9),(16,2))
+        line((3,9),(16,16),(29,9))
+        line((16,16),(16,30))
+        line((10,6),(22,12))
+    elif name == 'dsp':
+        line((16,2),(28,9),(28,23),(16,30),(4,23),(4,9),(16,2))
+        line((10,19),(10,14),(16,10),(22,14),(22,19),(16,22),(16,16))
+    elif name == 'temp':
+        line((12,18),(12,6),(14,3),(18,3),(20,6),(20,18))
+        c.arc(16,23,6.4,-.9,math.pi+.9)
+        c.stroke()
+        line((16,13),(16,24))
+    elif name == 'battery':
+        c.rectangle(2,8,25,16)
+        c.stroke()
+        line((30,13),(30,19))
+        if battery.isdigit():
+            box(5,11,19*int(battery)/100,10,ink,1)
+    c.restore()
+
+
+def arc(cx, cy, r, fraction, ink):
+    color(ink)
+    c.new_path()
+    c.set_line_width(12)
+    c.set_line_cap(cairo.LINE_CAP_ROUND)
+    c.arc(cx,cy,r,.75*math.pi,(.75+1.5*fraction)*math.pi)
+    c.stroke()
+
+
+def decimal(value, digits=1):
+    text = f'{value:.{digits}f}'
+    return text if language in ('en','hi','zh','ar') else text.replace('.', ',')
+
+
+def network_icon(dev,kind):
+    if dev.startswith('usb'):
+        return 'usb'
+    if dev.startswith('zt'):
+        return 'mesh'
+    if kind in ('wireguard','tun','ip-tunnel','vpn') or dev.startswith(('wg','tun','tap')):
+        return 'vpn'
+    if kind in ('bridge','bond') or dev.startswith(('br-','podman','docker')):
+        return 'bridge'
+    if kind in mobile_kinds or dev.startswith(('rmnet','qmapmux','wwan','qrtr')):
+        return 'cell'
+    if kind=='wifi' or dev.startswith('wl'):
+        return 'net'
+    if kind=='ethernet' or dev.startswith(('en','eth')):
+        return 'ethernet'
+    return 'link'
+
+
+def overview_links():
+    links = []
+    visible = connections()
+    for dev in set(visible) | set(devices) | set(wireless):
+        if dev in net and dev not in visible:
+            continue
+        kind,state = devices.get(dev, ('',''))
+        if dev == 'lo' or kind in ('loopback','wifi-p2p'):
+            continue
+        mark = network_icon(dev,kind)
+        active = (visible.get(dev,(False,))[0] if state in ('','unmanaged')
+                  else state.split(' ')[0]=='connected')
+        links.append((mark,dev,active,wireless.get(dev,('',None))[1]))
+    order = ('ethernet','net','cell','usb','mesh','vpn','bridge','link')
+    return sorted(links,key=lambda row:(order.index(row[0]),row[1]))
+
+
+def draw_links(x,baseline=409,width_limit=212):
+    links = overview_links()
+    width = sum(76 if mark in ('net','cell') else 40 for mark,*_ in links)
+    scale = min(1,width_limit/max(width,1))
+    c.save()
+    c.translate(x+368-width*scale,baseline)
+    c.scale(scale,scale)
+    for mark,dev,active,strength in links:
+        icon(mark,0,-15,30,white if active else muted)
+        if mark in ('net','cell'):
+            signal_bars(33,11,strength)
+            c.translate(36,0)
+        c.translate(40,0)
+    c.restore()
+
+
+def link_rate(mbps):
+    for factor,unit in ((1000,'Gbps'),(1,'Mbps'),(.001,'kbps')):
+        if mbps>=factor:
+            return decimal(mbps/factor,3).rstrip('0').rstrip(',.')+' '+unit
+    return '–'
+
+
+def draw_speed(name,kind,connected,y):
+    speeds = link_speeds.get(name,{}) if connected else {}
+    label(780,y+35,'Linkkinopeus',18,muted,True)
+    if 'link' in speeds:
+        label(780,y+81,link_rate(speeds['link']),27,white,True,215)
+    elif speeds:
+        for i,(direction,arrow,ink) in enumerate((('rx','↓',mint),('tx','↑',blue))):
+            value = link_rate(speeds.get(direction,0))
+            label(780,y+70+32*i,arrow+'  '+value,21,ink,True,215)
+    else:
+        text = '–'
+        if connected:
+            text = ('Vaihtelee' if kind in mobile_kinds else
+                    'Virtuaalinen' if kind in ('tun','wireguard') else 'Ei tiedossa')
+        label(780,y+77,text,20,muted,False,215)
+
+
+def physical_rates():
+    # Tunnel packets already count toward the underlying physical link.
+    visible = connections()
+    rx = tx = 0
+    for mark,dev,_,_ in overview_links():
+        if dev in visible and mark in ('net','cell','ethernet','usb'):
+            rx += visible[dev][2]
+            tx += visible[dev][3]
+    return rx,tx
+
+
+def overview_rates():
+    visible = connections()
+    links = [(mark,dev) for mark,dev,_,_ in overview_links() if dev in visible]
+    if not links:
+        return
+    width = 1208/min(len(links),5)
+    for i,(mark,dev) in enumerate(links[:5]):
+        x = 36+i*width
+        _,_,rx,tx = visible[dev]
+        title = {'net':'Wi-Fi','cell':'Mobiili','ethernet':'Ethernet','usb':'USB'}.get(
+            mark,dev)
+        if i:
+            box(x,503,1,36,'304153',0)
+        label(x+12,514,title,16,muted,True,width-20)
+        label(x+12,537,'↓ '+rate(rx),16,mint,True,width/2-14)
+        label(x+width/2+2,537,'↑ '+rate(tx),16,blue,True,width/2-10)
+
+
+def centered(x,y,text,size,ink=white,width=0):
+    label(x,y,text,size,ink,True,width,middle=True)
+
+
+def history_bars(index,x,baseline,step,width,scale,ink):
+    # Batch the whole graph instead of stroking hundreds of tiny corners.
+    color(ink)
+    c.new_path()
+    for j,value in enumerate(reversed(history[index])):
+        h = round(value*scale)
+        c.rectangle(round(x-step*j),baseline-h,width,h+3)
+    c.fill()
+
+
+def portrait_overview(mem,disk,freq,dsp):
+    for i,(name,mark,hue,value,detail) in enumerate((
+            ('Suoritin','cpu',mint,decimal(history[0][-1])+' %','Nopein   '+freq),
+            ('Muisti','ram',blue,decimal((mem.total-mem.available)/1e9,2)+' GB',
+             'Yhteensä   '+decimal(mem.total/1e9,2)+' GB'))):
+        x = 20+i*261
+        box(x,89,247,245)
+        icon(mark,x+19,110,28)
+        label(x+59,133,name,23,white,True)
+        label(x+18,192,value,39,hue,True,215)
+        label(x+19,225,detail,18,muted,False,210)
+        history_bars(i,x+226,309,3.2,2,.58,hue)
+
+    box(20,350,508,220)
+    icon('disk',41,371)
+    label(82,394,'Levytila',23,white,True)
+    for i,(title,amount) in enumerate((('Käytössä',disk.used),('Kapasiteetti',disk.total))):
+        label(43,432+i*72,title,18,muted)
+        label(43,466+i*72,decimal(amount/1e9)+' GB',30,white,True)
+    arc(397,468,81,1,'304153')
+    if disk.used:
+        arc(397,468,81,disk.used/disk.total,gold)
+    centered(397,480,decimal(100*disk.used/disk.total)+' %',29,gold)
+
+    box(20,586,508,401)
+    label(41,630,'Verkko',24,white,True)
+    draw_links(143,620,325)
+    ssid = next((v[0] for d,v in wireless.items() if devices.get(d,('',))[0]=='wifi'),None)
+    label(42,679,ssid or 'Wi-Fi ei yhdistetty',21,white,True,300,raw=bool(ssid))
+    box(354,645,154,54,'294959',14)
+    centered(431,680,'Wi-Fi QR',20,mint)
+    rx,tx = physical_rates()
+    label(42,727,'↓ '+rate(rx),23,mint,True,231)
+    label(280,727,'↑ '+rate(tx),23,blue,True,228)
+    box(42,748,464,1,'304153',0)
+    visible = connections()
+    links = [(mark,dev) for mark,dev,_,_ in overview_links() if dev in visible]
+    for i,(mark,dev) in enumerate(links[:5]):
+        yy = 786+43*i
+        _,_,rx,tx = visible[dev]
+        title = {'net':'Wi-Fi','cell':'Mobiili','ethernet':'Ethernet','usb':'USB'}.get(
+            mark,dev)
+        icon(mark,41,yy-20,23,muted)
+        label(76,yy,title,18,muted,True,118)
+        label(202,yy,'↓ '+rate(rx),17,mint,True,147)
+        label(359,yy,'↑ '+rate(tx),17,blue,True,148)
+    if not links:
+        label(42,798,'Ei verkkoliitäntöjä',21,muted)
+    for i,(mark,title,value,detail) in enumerate((
+            ('pod','Podman','Ei yhteyttä' if pod_error else f'{len(containers)} konttia',
+             '' if pod_error else f'Podeja   {len(pods)}'),
+            ('dsp','Hexagon','Käynnissä' if dsp=='running' else dsp,'CDSP'))):
+        x = 20+261*i
+        box(x,1003,247,160)
+        icon(mark,x+18,1025,27)
+        label(x+56,1048,title,22,white,True)
+        label(x+18,1101,value,27,white,True,210)
+        label(x+19,1137,detail,19,muted)
+
+
+def portrait_row(page,y,h,row):
+    if page==4 and row!=temperatures:
+        scale = 508/(597 if row[0] in power_cards else 393)
+        c.save()
+        c.translate(20,y)
+        c.scale(scale,scale)
+        sensor_card(0,0,row[0])
+        c.restore()
+        return
+    box(20,y,508,h-12)
+    if page==4:
+        label(40,y+40,'Lämpötilat',23,white,True)
+        label(239,y+39,'Ryhmän korkein lukema',17,muted)
+        for i,(title,_) in enumerate(sensor_groups):
+            x,yy = 38+241*(i%2),y+88+43*(i//2)
+            value = sensor_values.get(title,(None,))[0]
+            label(x,yy,title.replace('Termistori · assign3','Termistori'),17,muted,False,137)
+            label(x+144,yy,'–' if value is None else decimal(value)+' °C',18,white,True,88)
+    elif page==1:
+        name,up,ips,rx,tx = row
+        kind,state = devices.get(name,('',''))
+        op = action(name)
+        connected = state=='connected' if op else up
+        ink = mint if connected else muted
+        icon(network_icon(name,kind),39,y+18,31,ink)
+        label(82,y+43,'Mobiilidata' if kind in mobile_kinds else name,23,white,True,246)
+        ssid,strength = wireless.get(name,('',None))
+        label(41,y+80,'Yhdistetty' if connected else 'Ei yhteyttä',19,ink,False,124)
+        if name in wireless:
+            signal_bars(170,y+80,strength)
+        if op and not pending:
+            box(351,y+18,157,63,'284257',15)
+            centered(430,y+58,'Katkaise' if op=='disconnect' else 'Yhdistä',21,
+                     gold if op=='disconnect' else mint,142)
+        else:
+            label(348,y+56,'USB-hallinta' if name=='usb0' else 'Odota…' if pending else
+                  'Ei hallittavissa',17,muted,False,162)
+        label(41,y+115,ssid or 'Liikenne',18,muted,False,193,raw=bool(ssid))
+        label(238,y+115,'↓ '+rate(rx),16,mint,True,130)
+        label(376,y+115,'↑ '+rate(tx),16,blue,True,133)
+        speeds = link_speeds.get(name,{}) if connected else {}
+        speed = 'Vaihtelee' if connected and kind in mobile_kinds else '–'
+        if 'link' in speeds:
+            speed = link_rate(speeds['link'])
+        elif speeds:
+            speed = '↓ '+link_rate(speeds.get('rx',0))+'    ↑ '+link_rate(speeds.get('tx',0))
+        label(41,y+151,'Linkkinopeus',18,muted)
+        label(198,y+151,speed,19,white,True,308)
+        for i,ip in enumerate(ips or ['–']):
+            yy = y+189+i*31
+            label(41,yy,'IPv6' if ':' in ip else 'IPv4' if ip!='–' else 'IP',17,muted,True)
+            label(101,yy,ip,18,white,False,407)
+    else:
+        stamp,source,msg,priority = row
+        label(41,y+35,time.strftime('%H:%M:%S',time.localtime(stamp)),18,muted)
+        label(155,y+35,source,19,blue,True,350)
+        label(41,y+75,msg,20,gold if priority<=4 else white,False,465)
+
+
+def render(scroll=None,surface=None,view=None):
+    # Draw a neighbour without changing the selected tab or starting its jobs.
+    return draw_page(page if view is None else view,scroll,surface)
+
+
+def draw_page(page,scroll,surface):
+    global c
+    s = surface
+    if s is None or s.get_width()!=W or s.get_height()!=H:
+        s = cairo.ImageSurface(cairo.FORMAT_RGB24, W, H)
+    c = cairo.Context(s)
+    color('0b141f')
+    c.paint()
+    label(20 if portrait else 26,54,'XPERIA',25,mint,True)
+    box(123,16,51,51,'223747',14)
+    icon('rotate',133,26,31)
+    if portrait:
+        box(0,1182,W,98,'111f2e',0)
+        for i,(name,mark) in enumerate(zip(tabs,('overview','mesh','pod','journal','temp','settings'))):
+            x = (i+.5)*W/len(tabs)
+            ink = mint if page==i else muted
+            if page==i:
+                box(x-31,1182,62,4,mint)
+            icon(mark,x-15,1201,30,ink)
+            centered(x,1261,name,16,ink,W/len(tabs)-5)
+    else:
+        for i, name in enumerate(tabs):
+            x = tab_start+i*tab_width
+            if page == i:
+                box(x, 15, tab_width-6, 56, '223747')
+                box(x+16,69,tab_width-38,4,mint)
+            centered(x+(tab_width-6)/2,51,name,20,white if page==i else muted,tab_width-11)
+    c.save()
+    if portrait:
+        c.translate(-650,0)
+    icon('temp',844,28,26)
+    label(876,51,temp,21)
+    if portrait:
+        c.translate(-17,0)
+    icon('battery',974,23,36)
+    if battery_mode=='paused':
+        for x in (1017,1025):
+            box(x,32,4,18,white,1)
+    elif battery_mode=='charging':
+        color(white)
+        c.move_to(1026,28)
+        for xy in [(1014,43),(1021,43),(1018,54),(1032,38),(1025,38)]:
+            c.line_to(*xy)
+        c.close_path()
+        c.fill()
+    text_x = 1040 if battery_mode in ('charging','paused') else 1019
+    label(text_x,51,battery+' %',22)
+    c.restore()
+    label(W-98 if portrait else 1150,52,time.strftime('%H:%M'),27,white,True)
+    if page == 0:
+        used = mem.total - mem.available
+        if portrait:
+            portrait_overview(mem,disk,freq,dsp)
+        else:
+            for i, (name, mark, hue) in enumerate(zip(
+                    ['Suoritin','Muisti','Levytila'], ['cpu','ram','disk'], [mint,blue,gold])):
+                x = 36+i*407
+                box(x,104,390,260)
+                icon(mark,x+25,127)
+                label(x+66,149,name,24,white,True)
+                if i == 2:
+                    cx,cy = x+278,245
+                    arc(cx,cy,76,1,'304153')
+                    if disk.used:
+                        arc(cx,cy,76,disk.used/disk.total,hue)
+                    pct = decimal(100*disk.used/disk.total)+' %'
+                    c.select_font_face("Cantarell",0,1)
+                    c.set_font_size(27)
+                    label(cx-c.text_extents(pct).x_advance/2,cy+11,pct,27,hue,True)
+                    label(x+24,203,'Käytössä',19,muted)
+                    label(x+24,242,decimal(disk.used/1e9)+' GB',31,white,True)
+                    label(x+24,283,'Kapasiteetti',19,muted)
+                    label(x+24,322,decimal(disk.total/1e9)+' GB',30,white,True)
+                    continue
+                main_value = decimal(history[0][-1])+' %' if i==0 else decimal(used/1e9,2)+' GB'
+                detail = ('Nopein ydin   '+freq if i==0 else
+                          'Yhteensä   '+decimal(mem.total/1e9,2)+' GB')
+                label(x+23,216,main_value,48,hue,True)
+                label(x+25,253,detail,22,muted)
+                history_bars(i,x+359,335,5,3,.65,hue)
+            for i, (name, status) in enumerate([
+                    ('Verkko', next((v[0] for d,v in wireless.items() if devices.get(d,('',))[0]=='wifi'),None) or
+                     '  ·  '.join(n for n,v in net.items() if v[0]) or 'Ei yhteyttä'),
+                    ('Podman', 'Ei yhteyttä' if pod_error else f'Podeja {len(pods)}   Kontteja {len(containers)}'),
+                    ('Hexagon  /  CDSP', 'Käynnissä' if dsp == 'running' else dsp)]):
+                x = 36+i*407
+                box(x, 380, 390, 112)
+                if i:
+                    icon(('','pod','dsp')[i],x+24,397,26)
+                label(x+(63 if i else 25), 418, name, 20, muted)
+                if i==0:
+                    draw_links(x)
+                    rx,tx = physical_rates()
+                    label(x+22,447,status,20,white,True,220,raw=status!="Ei yhteyttä")
+                    label(x+22,477,'↓ '+rate(rx),16,mint,True,111)
+                    label(x+137,477,'↑ '+rate(tx),16,blue,True,111)
+                else:
+                    label(x+25,463,status,25,white,True,340)
+                if not i:
+                    box(x+254,433,121,47,'294959',13)
+                    label(x+270,464,'Wi-Fi QR',20,mint,True)
+    elif page==5:
+        draw_settings()
+    else:
+        draw_list(page,offset if scroll is None else scroll)
+    if page==0 and not portrait:
+        overview_rates()
+    for i in range(len(tabs)) if page and not portrait else ():
+        box(W//2-16*len(tabs)+5+32*i,518,22,6,mint if page==i else panel)
+    if modal:
+        popup()
+    elif time.monotonic()<notice_until:
+        x,y = (20,1100) if portrait else (325,445)
+        box(x,y,W-2*x,58,'284257')
+        label(x+24,y+37,notice,22,white,True,W-2*x-48)
+    return s
+
+
+def settings_controls():
+    # Share geometry between the touch targets and their drawn controls.
+    x,y,width = (40,278,468) if portrait else (56,258,466)
+    step = (width+8)/4
+    for i in range(4):
+        yield i*90,x+i*step,y,step-8,122
+    x,y,width,h = (40,552,468,144) if portrait else (588,216,632,91)
+    for i,key in enumerate(group_titles):
+        yield key,x,y+i*h,width,h
+
+
+def limit_button():
+    return (40,1104,466,62) if portrait else (568,88,384,59)
+
+
+def limit_tap(px,py):
+    global limit_pending,limit_confirm,charge_limit
+    if 20<=px<141 and 88<=py<147:
+        limit_pending = None
+    elif W-190<=px<W-20 and 88<=py<147:
+        limit_pending,limit_confirm = 80,False
+    elif 166<=py<247:
+        for delta,center in ((-5,W/2-163),(5,W/2+163)):
+            if abs(px-center)<=52:
+                limit_pending = max(50,min(100,limit_pending+delta))
+                limit_confirm = False
+    elif 434<=py<505:
+        if W/2-242<=px<W/2-64:
+            limit_pending = None
+        elif W/2-52<=px<W/2+242:
+            if limit_pending>80 and limit_pending>charge_limit and not limit_confirm:
+                limit_confirm = True
+            elif save_setting(limit_file,str(limit_pending)):
+                charge_limit,limit_pending = limit_pending,None
+
+
+def draw_limit():
+    box(20,88,121,59,'284257',14)
+    centered(80,126,'‹  Takaisin',19,mint,108)
+    centered(W/2-30,127,'Latausraja',23,white,W-361)
+    box(W-190,88,170,59,'284257',14)
+    centered(W-105,126,'Oletus 80 %',18,mint,158)
+    for symbol,center in (('−',W/2-163),('+',W/2+163)):
+        box(center-52,166,104,81,'284257',16)
+        centered(center,219,symbol,40,mint)
+    centered(W/2,222,f'{limit_pending} %',44,white)
+    centered(W/2,282,tr('Lataus jatkuu')+'   '+str(limit_pending-5)+' %',21,muted,W-48)
+    ink = gold if limit_pending>80 else muted
+    centered(W/2,320,'Varoitus',20,ink)
+    warning = text_layout(tr('Pitkä aika yli 80 %:ssa voi nopeuttaa akun kulumista.'),19,False)
+    width = min(W-58,875)
+    warning.set_width(width*Pango.SCALE)
+    warning.set_wrap(Pango.WrapMode.WORD_CHAR)
+    warning.set_alignment(Pango.Alignment.CENTER)
+    c.move_to((W-width)/2,332)
+    color(ink)
+    PangoCairo.show_layout(c,warning)
+    box(W/2-242,434,178,71,'284257',14)
+    centered(W/2-153,478,'Peruuta',21,white,164)
+    box(W/2-52,434,294,71,gold if limit_confirm else mint,14)
+    centered(W/2+95,478,'Vahvista rajan nosto' if limit_confirm else 'Tallenna',21,panel,275)
+
+
+def settings_tap(px,py):
+    global limit_pending,limit_confirm
+    if limit_pending is not None:
+        limit_tap(px,py)
+        return
+    global dim_menu,language_menu,language
+    if language_menu:
+        if 20<=px<141 and 88<=py<147:
+            language_menu = False
+        for code,x,y,w,h in language_choices():
+            if x<=px<x+w and y<=py<y+h:
+                if save_setting(orientation_file.with_name('language'),code):
+                    language = code
+                    language_menu = False
+                break
+        return
+    x,y,w,h = limit_button()
+    if not dim_menu and x<=px<x+w and y<=py<y+h:
+        limit_pending,limit_confirm = charge_limit,False
+        return
+    if not dim_menu and W-272<=px<W-20 and 88<=py<147:
+        language_menu = True
+        return
+    if dim_menu:
+        if 88<=py<147 and 20<=px<141:
+            dim_menu = False
+        elif 88<=py<147 and W-154<=px<W-20:
+            set_idle(idle_defaults)
+        else:
+            for row,value,x,y,w,h,enabled in idle_buttons():
+                if enabled and x<=px<x+w and y<=py<y+h:
+                    changed = list(idle_settings)
+                    changed[row] = value
+                    if row==0:
+                        lead = changed[1] if idle_settings[0] else idle_defaults[1]
+                        changed[1] = max(v for v in idle_choices[1][1] if v<=min(lead,value//2))
+                    set_idle(tuple(changed))
+                    return
+        return
+    x,y = (40,1022) if portrait else (56,401)
+    if x<=px<x+466 and y<=py<y+72:
+        dim_menu = True
+        return
+    for key,x,y,w,h in settings_controls():
+        if x<=px<x+w and y<=py<y+h:
+            if key in group_titles:
+                toggle_group(key)
+            else:
+                rotate(key)
+            return
+
+
+def idle_buttons():
+    timeout,lead,_ = idle_settings
+    for row,(_,choices) in enumerate(idle_choices):
+        for i,value in enumerate(choices):
+            enabled = not row or (timeout and (value<=timeout//2 if row==1 else lead))
+            if portrait:
+                yield row,value,40+119*(i%4),252+284*row+79*(i//4),111,68,enabled
+            else:
+                yield row,value,412+102*i,173+115*row,94,64,enabled
+
+
+brightness = None
+requested_level = None
+level_due = 0
+
+
+def slider():
+    return (58,1114,432) if portrait else (527,116,465)
+
+
+def slider_hit(point):
+    if page!=5 or not dim_menu or modal:
+        return False
+    x,y,width = slider()
+    return x-26<=point[0]<=x+width+26 and abs(point[1]-y)<=33
+
+
+def move_slider(x):
+    global requested_level
+    left,_,width = slider()
+    requested_level = max(32,min(4095,round((x-left)*4095/width)))
+
+
+def sync_brightness(now):
+    # One write per display tick at most. Read back changes from the keys
+    # without continually forcing the panel back to the slider position.
+    global brightness,requested_level,level_due
+    if requested_level is None and (not dim_menu or now<level_due):
+        return False
+    old = brightness
+    fd = service_fd('brightness')
+    level = requested_level
+    requested_level = None
+    try:
+        if fd is None:
+            raise OSError
+        if level is not None:
+            data = str(level).encode('ascii')
+            if os.pwrite(fd,data,0)!=len(data):
+                raise OSError
+        brightness = int(os.pread(fd,16,0))
+        if not 1<=brightness<=4095:
+            raise ValueError
+    except (OSError,ValueError):
+        brightness = None
+        if level is not None:
+            report('Kirkkautta ei voitu muuttaa')
+    level_due = now+.25
+    return old!=brightness or level is not None
+
+
+def draw_brightness():
+    x,y,w = slider()
+    if portrait:
+        box(20,1017,508,145)
+    label(40 if portrait else 369,1061 if portrait else 124,'Kirkkaus nyt',22,white,True)
+    value = '–' if brightness is None else f'{max(1,round(brightness*100/4095))} %'
+    centered(465 if portrait else 1056,1061 if portrait else 124,value,21,mint)
+    box(x,y-5,w,10,'45596b',5)
+    if brightness is not None:
+        fill = w*brightness/4095
+        box(x,y-5,fill,10,mint,5)
+        box(x+fill-16,y-16,32,32,white,16)
+
+
+def draw_idle():
+    box(20,88,121,59,'284257',14)
+    centered(80,126,'‹  Takaisin',19,mint)
+    label(160,126,'Himmennys',24,white,True)
+    box(W-154,88,134,59,'284257',14)
+    centered(W-87,126,'Oletukset',19,mint)
+    timeout,lead,_ = idle_settings
+    hints = ('Toimettomuuden jälkeen' if timeout else 'Näyttö pysyy päällä',
+             'Alkaa ajassa '+time_label(timeout-lead) if lead else 'Ei himmennystä',
+             'Osuus nykyisestä kirkkaudesta')
+    for i,(title,_) in enumerate(idle_choices):
+        x,y = (20,165+284*i) if portrait else (36,152+115*i)
+        box(x,y,W-2*x,264 if portrait else 106)
+        label(x+20,y+38 if portrait else y+44,title,22,white,True)
+        label(x+20,y+67 if portrait else y+77,hints[i],18,muted)
+    for row,value,x,y,w,h,enabled in idle_buttons():
+        selected = value==idle_settings[row] and enabled
+        box(x,y,w,h,'254841' if selected else '284257' if enabled else '1c2d3e',14)
+        text = f'{value} %' if row==2 else time_label(value)
+        centered(x+w/2,y+h/2+7,text,19,mint if selected else white if enabled else '75889a')
+        if selected:
+            box(x+w/2-19,y+h-7,38,3,mint)
+    draw_brightness()
+
+
+def draw_settings():
+    if limit_pending is not None:
+        draw_limit()
+        return
+    if language_menu:
+        draw_languages()
+        return
+    if dim_menu:
+        draw_idle()
+        return
+    label(22 if portrait else 38,130,'Asetukset',30,white,True,244)
+    box(W-272,88,252,59,'284257',14)
+    label(W-254,126,'Kieli',21,white,True,139)
+    centered(W-94,126,language.upper(),20,mint)
+    label(W-55,128,'›',28,mint,True)
+    x,y,w = (20,165,508) if portrait else (36,152,506)
+    box(x,y,w,278 if portrait else 344)
+    label(x+20,y+44,'Näytön suunta',25,white,True)
+    label(x+20,y+78,'Kierto myötäpäivään',19,muted)
+    x,y,w = (20,473,508) if portrait else (568,152,672)
+    box(x,y,w,524 if portrait else 344)
+    label(x+20,y+44,'Näkyvät sensoriryhmät',25,white,True)
+    details = {'power':'Akun teho ja USB-tulo',
+               'temperature':'Laitteen lämpötila-anturit',
+               'motion':'Liike, kompassi, läheisyys ja valo'}
+    for key,x,y,w,h in settings_controls():
+        if key in group_titles:
+            on = key in visible_groups
+            mid = y+h/2
+            if key!='power':
+                box(x,y,w,1,'304353',0)
+            label(x,mid-6,group_titles[key],23,white,True)
+            label(x,mid+23,details[key],18,muted)
+            box(x+w-72,mid-20,72,40,mint if on else '45596b',20)
+            box(x+w-(36 if on else 68),mid-16,32,32,'0b141f' if on else white,16)
+        else:
+            ink = mint if key==angle else muted
+            box(x,y,w,h,'254841' if key==angle else '223747')
+            c.save()
+            c.translate(x+w/2,y+44)
+            c.rotate(math.radians(key))
+            box(-15,-26,30,52,ink,6)
+            box(-12,-23,24,46,panel,4)
+            box(-6,16,12,3,ink)
+            c.restore()
+            centered(x+w/2,y+103,str(key)+'°',22,ink)
+    x,y = (40,1022) if portrait else (56,401)
+    box(x,y,466,72,'284257',15)
+    label(x+20,y+44,'Himmennys ja sammutus',22,white,True,383)
+    label(x+425,y+46,'›',30,mint,True)
+    x,y,w,h = limit_button()
+    box(x,y,w,h,'284257',14)
+    label(x+18,y+39,'Latausraja',21,white,True,w-154)
+    centered(x+w-87,y+39,str(charge_limit)+' %',20,mint)
+    label(x+w-35,y+40,'›',28,mint,True)
+
+
+def log_button(x,y):
+    box(x,y,118,59,'284257',14)
+    icon('journal',x+14,y+16,26,mint)
+    centered(x+77,y+37,'Loki',20,mint)
+
+
+pod_states = {'running':'Käynnissä','stopped':'Pysäytetty','exited':'Päättynyt',
+              'paused':'Tauolla','created':'Luotu','restarting':'Käynnistyy',
+              'degraded':'Osittainen','dead':'Sammunut','unknown':'Tuntematon'}
+
+
+def restart_rect(y):
+    return (306,y+18,70,59) if portrait else (1008,y+10,80,59)
+
+
+def pod_row(y,h,row):
+    kind,name,state,cid,detail = row
+    ink = mint if state.lower()=='running' else gold
+    state = pod_states.get(state.lower(),state)
+    if kind!='Kontti':
+        x = 20 if portrait else 36
+        box(x,y,W-2*x,h-8,'213e50',15)
+        folded = (kind,name) in collapsed_pods
+        icon('folded' if folded else 'expanded',x+13,y+20,26,blue)
+        icon('pod',x+49,y+19,26,blue)
+        label(x+86,y+42,name,22,white,True,227 if portrait else 790,raw=kind!='Ryhmä')
+        centered(W-(197 if portrait else 297),y+41,str(detail),19,blue)
+        label(W-(158 if portrait else 238),y+42,state,19,ink,True,128 if portrait else 180)
+        return
+    if restart_target and cid==restart_target[0]:
+        state,ink = 'Käynnistetään…',blue
+    x = 48 if portrait else 78
+    box(x-17,y+3,4,h-16,'315366',2)
+    box(x,y,W-x-(20 if portrait else 36),h-10)
+    if portrait:
+        label(x+18,y+35,state,19,ink,True,300)
+        label(x+18,y+74,name,22,white,True,231,raw=True)
+    else:
+        label(x+22,y+47,name,25,white,False,666,raw=True)
+        label(789,y+47,state,23,ink,True,207)
+    if cid:
+        log_button(390 if portrait else 1105,y+(18 if portrait else 10))
+        if not detail:
+            bx,by,bw,bh = restart_rect(y)
+            box(bx,by,bw,bh,'284257',14)
+            icon('restart',bx+bw/2-15,by+14,30,muted if restart_target else gold)
+
+
+def draw_list(page,scroll):
+    title = ('','Verkkoliitännät','Podman','Loki','Anturit')[page]
+    if page==2 and log_target:
+        wrap_log()
+        box(20,88,121,59,'284257',14)
+        centered(80,126,'‹  Takaisin',19,mint)
+        label(156,126,log_target[1],21,white,True,W-321,raw=True)
+        box(W-154,88,134,59,'284257' if scroll else '193932',14)
+        centered(W-87,126,'Uusimmat' if scroll else '●  Seuranta',18,blue if scroll else mint)
+    else:
+        label(22 if portrait else 38,130,title,30,white,True)
+    if portrait:
+        if page==1 and sim_available:
+            box(355,87,173,60,'2a4052',15)
+            centered(441,126,'SIM1  ·  PIN',21,mint)
+        if page==3 or (page==4 and 'power' in visible_groups):
+            label(242,129,'Uusin ensin' if page==3 else '+ lataus   /   − purku',18,muted)
+    elif page==1 and sim_available:
+        box(1010,93,232,54,'2a4052',15)
+        label(1057,129,'SIM1  ·  PIN',23,mint,True)
+    if page==3 and not portrait:
+        label(886,126,'Nykyinen käynnistys  ·  uusin ensin',20,muted)
+    if page==4 and not portrait:
+        if 'power' in visible_groups:
+            label(276,126,'Akun teho   + lataus   /   − purku',20,muted)
+        if 'motion' in visible_groups:
+            label(991,126,'Liike 100 ms',20,muted)
+    if page==2 and log_target and log_status:
+        label(38,218,log_status,23,muted)
+        return
+    if page==2 and not log_target and pod_error:
+        label(38,218,'Podman ei vastaa',26,gold)
+        return
+    items = view_rows(page)
+    if not items:
+        label(38,218,('','Ei verkkoliitäntöjä','Ei podeja tai kontteja','Ei tapahtumia','Kaikki sensoriryhmät on piilotettu')[page],25,muted)
+        if page==4:
+            box(38,250,265,64,'284257')
+            centered(170,291,'Avaa asetukset',22,mint)
+        return
+    c.save()
+    c.rectangle(0,top,W,bottom-top)
+    c.clip()
+    maximum = scroll_limit(page,items)
+    for y,h,row in visible_rows(page,items,scroll,maximum):
+        if page==2 and log_target:
+            box(20 if portrait else 36,y,W-(40 if portrait else 72),h-10)
+            label(41 if portrait else 55,y+33,row[0],17,blue,True,171,raw=True)
+            for i,line in enumerate(row[1]):
+                label(41 if portrait else 238,y+(62 if portrait else 34)+26*i,line,19,white,raw=True)
+            continue
+        if page==2:
+            pod_row(y,h,row)
+            continue
+        if portrait:
+            portrait_row(page,y,h,row)
+            continue
+        if page==4:
+            if row==temperatures:
+                temperature_card(y)
+            else:
+                for i,name in enumerate(row):
+                    sensor_card(36+i*(610 if row==power_cards else 407),y,name)
+            continue
+        box(36,y,1207,h-10)
+        if page==1:
+            name,up,ips,rx,tx = row
+            kind,state = devices.get(name,('',''))
+            op = action(name)
+            connected = state=='connected' if op else up
+            icon(network_icon(name,kind),57,y+14,30,mint if connected else muted)
+            label(98,y+40,'Mobiilidata' if kind in mobile_kinds else name,25,white,True,167)
+            label(60,y+76,'Yhdistetty' if connected else 'Ei yhteyttä',20,mint if connected else muted)
+            if name in wireless:
+                ssid,strength = wireless[name]
+                label(60,y+110,ssid,19,muted,False,200,raw=True)
+                signal_bars(211,y+76,strength)
+            for i,ip in enumerate(ips or ['–']):
+                t = y+40+30*i
+                label(279,t,'IPv6' if ':' in ip else 'IPv4' if ip!='–' else 'IP',18,muted,True)
+                label(336,t,ip,20,white,False,424)
+            draw_speed(name,kind,connected,y)
+            if op and not pending:
+                box(1010,y+30,202,64,'253f51')
+                label(1046,y+71,'Katkaise' if op=='disconnect' else 'Yhdistä',23,gold if connected else mint,True,155)
+            else:
+                status = 'USB-hallinta' if name=='usb0' else 'Odota…' if pending else 'Ei hallittavissa'
+                label(1028,y+70,status,20,muted,False,172)
+        else:
+            stamp,source,message,priority = row
+            label(58,y+38,time.strftime('%H:%M:%S',time.localtime(stamp)),20,muted)
+            label(173,y+38,source,20,blue,True,175)
+            label(365,y+38,message,20,gold if priority<=4 else white,False,848)
+    c.restore()
+    if maximum:
+        track = bottom-top
+        size = max(25,track**2/(track+maximum))
+        box(W-12 if portrait else 1252,top+(track-size)*min(scroll,maximum)/maximum,5,size,blue)
+
+
+share_results = collections.deque()
+share_until = 0
+share_busy = False
+
+
+sim_available = Path('/usr/local/libexec/pdx-sim-pin').is_file()
+pin_digits = bytearray()
+pin_keys = ('1','2','3','4','5','6','7','8','9','Poista','0','Avaa')
+pin_messages = {
+    'waiting':'Tarkistetaan…', 'ready':'SIM1 on jo avattu.',
+    'unlocked':'SIM1 avattu. Verkkoa haetaan.',
+    'wrong2':'Väärä PIN. Jäljellä 2 yritystä.',
+    'wrong1':'Väärä PIN. Viimeinen yritys suojattu.',
+    'pin1':'Viimeinen yritys suojattu.',
+    'pin0':'PIN lukittu. Tarkista PUK.',
+    'blocked':'PIN lukittu. Tarkista PUK.',
+    'unavailable':'SIM1 ei ole valmis.',
+    'unknown':'Tila epäselvä. Tarkista SIM1 uudelleen.',
+}
+
+
+def clear_pin():
+    pin_digits[:] = bytes(len(pin_digits))
+    pin_digits.clear()
+
+
+def pin_request(submit=False):
+    global modal,share_until
+    data = bytes(pin_digits) if submit else b''
+    clear_pin()
+    token = ('sim', 'waiting', time.monotonic_ns())
+    modal = token
+    share_until = time.monotonic()+80
+    def request():
+        try:
+            result = subprocess.check_output(
+                ['sudo','-n','/usr/local/libexec/pdx-sim-pin','verify' if submit else 'status'],
+                input=data,stderr=subprocess.DEVNULL,timeout=70).decode().strip()
+        except (OSError,ValueError,subprocess.SubprocessError):
+            result = 'unknown'
+        share_results.append((token,('sim',result)))
+    threading.Thread(target=request,daemon=True).start()
+
+
+def pin_buttons():
+    for i,key in enumerate(pin_keys):
+        yield key,(53 if portrait else 565)+151*(i%3),(505 if portrait else 103)+94*(i//3)
+
+
+def pin_popup():
+    state = modal[1]
+    if portrait:
+        label(51,327,'SIM1  /  PIN',30,white,True)
+        if state not in ('pin2','pin3'):
+            label(51,461,pin_messages.get(state,pin_messages['unknown']),21,mint,True,446)
+            label(51,540,'Sulje ikkuna ruksista.',21,muted)
+            return
+        label(51,391,'Yrityksiä jäljellä  '+state[-1],22,gold)
+        centered(274,466,'• '*len(pin_digits) or '4–8 numeroa',28)
+        label(53,941,'Koodia ei tallenneta.',20,muted)
+        label(53,979,'Sulje ruksista peruaksesi.',20,muted)
+    else:
+        pin_text(state)
+        if state not in ('pin2','pin3'):
+            return
+    for key,x,y in pin_buttons():
+        active = key=='Avaa' and len(pin_digits)>=4
+        box(x,y,139,82,mint if active else '2a4052',16)
+        centered(x+69,y+52,key,25,panel if active else muted if key=='Avaa' else white)
+
+
+def pin_text(state):
+    label(211,148,'SIM1  /  PIN',33,white,True)
+    if state not in ('pin2','pin3'):
+        label(211,248,pin_messages.get(state,pin_messages['unknown']),28,mint,True,805)
+        label(211,380,'Sulje ikkuna ruksista.',21,muted)
+        return
+    label(211,202,'Yrityksiä jäljellä  '+state[-1],22,gold)
+    label(211,275,'• '*len(pin_digits) or '4–8 numeroa',28,white,True)
+    label(211,375,'Koodia ei tallenneta.',20,muted)
+    label(211,410,'Sulje ruksista peruaksesi.',20,muted)
+
+
+def pin_tap(x,y):
+    global modal,share_until
+    bx,by = (448,275) if portrait else (1033,62)
+    if bx<=x<bx+60 and by<=y<by+54:
+        clear_pin()
+        modal = None
+    elif modal[1] in ('pin2','pin3'):
+        for key,bx,by in pin_buttons():
+            if bx<=x<bx+139 and by<=y<by+82:
+                share_until = time.monotonic()+45
+                if key=='Poista':
+                    del pin_digits[-1:]
+                elif key=='Avaa':
+                    if len(pin_digits)>=4:
+                        pin_request(True)
+                elif len(pin_digits)<8:
+                    pin_digits.append(ord(key))
+                return
+
+
+def share(op):
+    global modal,share_busy,share_until
+    if share_busy:
+        return
+    share_busy = True
+    share_until = time.monotonic()+80
+    token = ('sharing',op)
+    modal = token
+
+    def request():
+        try:
+            raw = subprocess.check_output(
+                ['sudo','-n','/usr/local/libexec/pdx-wifi-share',op],
+                stderr=subprocess.DEVNULL,timeout=75)
+            result = ('wifi',json.loads(raw))
+        except (ValueError,OSError,subprocess.SubprocessError):
+            result = ('wifi-error',)
+        share_results.append((token,result))
+
+    threading.Thread(target=request,daemon=True).start()
+
+
+def qr(matrix,cx,cy):
+    step = 400//len(matrix)
+    side = step*len(matrix)
+    x,y = cx-side//2,cy-side//2
+    color('ffffff')
+    c.rectangle(x,y,side,side)
+    c.fill()
+    color('000000')
+    for j,row in enumerate(matrix):
+        for i,black in enumerate(row):
+            if black:
+                c.rectangle(x+i*step,y+j*step,step,step)
+    c.fill()
+
+
+def share_popup():
+    kind = modal[0]
+    if kind in ('sharing','wifi-error'):
+        label(220,265,'Hetkinen…' if kind=='sharing' else 'Wi-Fi-toiminto epäonnistui',32,white,True)
+        return
+    if kind=='wifi-confirm':
+        label(220,150,'Käynnistetäänkö tukiasema?',34,white,True)
+        label(220,225,'Xperia katkaisee nykyisen Wi-Fi-yhteyden.',25)
+        label(220,270,'Internetin jakamiseen tarvitaan Ethernet tai mobiilidata.',24,muted,False,825)
+        label(220,310,'Mobiilidatasta voi aiheutua maksuja. Jaa vain luotetuille.',22,gold,False,825)
+        box(737,362,297,74,mint)
+        label(791,408,'Käynnistä AP',26,panel,True)
+        return
+    data = modal[1]
+    matrix = data['matrix']
+    if matrix:
+        qr(matrix,404,275)
+    else:
+        label(220,260,'QR-koodia ei saatavilla',26,white,True)
+        label(220,301,'Tarvitaan WPA-salasana.',22,muted)
+    ap = data['ap']
+    label(641,148,'Xperian tukiasema' if ap else 'Jaa Wi-Fi',30,mint,True)
+    label(641,202,data['name'] or 'Ei yhteyttä',28,white,True,416,raw=bool(data['name']))
+    if matrix:
+        label(641,255,'Skannaa liittyäksesi verkkoon.',23)
+        label(641,291,'Koodi sisältää salasanan.',21,gold)
+    box(641,352,410,77,'304b60')
+    label(670,400,'Sulje tukiasema' if ap else 'Käynnistä tukiasema',25,white,True)
+
+
+def portrait_popup(kind):
+    import textwrap
+    box(20,255,508,770,'182b3c',24)
+    box(448,275,60,54,'2a4052')
+    centered(478,313,'×',32)
+    if kind=='sim':
+        pin_popup()
+    elif kind=='cpu':
+        label(47,320,'Snapdragon 888',30,white,True)
+        label(47,372,f'SM8350   ·   ARM64   ·   {len(cores)} ydintä',21,muted)
+        for i,(usage,now,peak) in enumerate(cores[:8]):
+            y=442+i*68
+            label(48,y,f'CPU {i}',19,white,True)
+            label(142,y,decimal(usage)+' %',19,mint,True)
+            label(266,y,now+' / '+peak+' GHz',19,muted)
+            box(48,y+15,451,7,'334a60')
+            if usage:
+                box(48,y+15,451*usage/100,7,mint)
+        label(48,988,'Taajuus nyt / enimmäistaajuus',18,muted)
+    elif kind=='log':
+        _,(timestamp,source,msg,priority)=modal
+        label(48,320,source,25,blue,True,381)
+        label(48,370,time.strftime('%d.%m.%Y   %H:%M:%S',time.localtime(timestamp)),21,muted)
+        for i,line in enumerate(textwrap.wrap(msg if isinstance(msg,JournalText) else caption(msg),36)[:17]):
+            label(48,430+34*i,line,20,white,False,452,raw=True)
+    elif kind=='network':
+        _,name,op = modal
+        off = op=='disconnect'
+        label(48,323,'Verkkoyhteys',29,white,True)
+        label(48,465,name,28,mint,True,451,raw=True)
+        msg = tr('Myös tämän liitännän SSH- ja Cockpit-yhteydet katkeavat.' if off else
+                 'NetworkManager valitsee liitännälle sopivan yhteyden.')
+        for i,line in enumerate(textwrap.wrap(msg,28)):
+            label(48,546+40*i,line,22,white,False,451)
+        for x,title in [(46,'Peruuta'),(282,'Katkaise' if off else 'Yhdistä')]:
+            box(x,891,220,77,'2b4357')
+            centered(x+110,940,title,23,gold if off and x==282 else white)
+    elif kind=='wifi':
+        data = modal[1]
+        label(48,320,'Xperian tukiasema' if data['ap'] else 'Jaa Wi-Fi',28,mint,True)
+        label(48,380,data['name'] or 'Ei yhteyttä',24,white,True,451,raw=bool(data['name']))
+        if data['matrix']:
+            qr(data['matrix'],274,620)
+            centered(274,867,'Koodi sisältää salasanan.',20,gold)
+        else:
+            centered(274,600,'QR-koodia ei saatavilla',23)
+            centered(274,646,'Tarvitaan WPA-salasana.',20,muted)
+        box(46,891,456,77,'304b60')
+        centered(274,940,'Sulje tukiasema' if data['ap'] else 'Käynnistä tukiasema',23)
+    elif kind=='wifi-confirm':
+        label(48,320,'Käynnistetäänkö tukiasema?',26,white,True,450)
+        for i,key in enumerate(('Xperia katkaisee nykyisen Wi-Fi-yhteyden.',
+                                'Internetin jakamiseen tarvitaan Ethernet tai mobiilidata.',
+                                'Mobiilidatasta voi aiheutua maksuja. Jaa vain luotetuille.')):
+            for j,line in enumerate(textwrap.wrap(tr(key),28)):
+                label(48,405+i*130+j*34,line,20,white if i<2 else gold,False,448,raw=True)
+        box(46,798,456,77,mint)
+        centered(274,847,'Käynnistä tukiasema',23,panel)
+    elif kind in ('sharing','wifi-error'):
+        centered(274,635,'Hetkinen…' if kind=='sharing' else 'Wi-Fi-toiminto epäonnistui',24)
+
+
+def popup():
+    c.set_source_rgba(0,0,0,.68)
+    c.paint()
+    kind = modal[0]
+    if kind=='restart':
+        x,y = (20,431) if portrait else (386,74)
+        box(x,y,508,400,'182b3c',24)
+        label(x+26,y+55,'Käynnistetäänkö kontti uudelleen?',24,white,True,456)
+        label(x+26,y+118,modal[2],24,mint,True,456)
+        label(x+26,y+183,'Palvelu katkeaa hetkeksi.',22,white)
+        label(x+26,y+223,'Myös siitä riippuvat palvelut voivat pysähtyä.',19,muted,False,456)
+        for dx,text in ((26,'Peruuta'),(262,'Käynnistä uudelleen')):
+            box(x+dx,y+288,220,77,'2b4357')
+            centered(x+dx+110,y+336,text,19,gold if dx==262 else white)
+        return
+    if portrait:
+        portrait_popup(kind)
+        if kind not in ('ram','disk'):
+            return
+    else:
+        box(165,46,950,458,'182b3c',24)
+        box(1033,62,60,54,'2a4052')
+        label(1052,100,'×',32,white,True)
+    if kind in ('sharing','wifi','wifi-confirm','wifi-error'):
+        share_popup()
+    elif kind=='sim':
+        pin_popup()
+    elif kind=='network':
+        _,name,op = modal
+        off = op=='disconnect'
+        label(216,139,('Katkaistaanko ' if off else 'Yhdistetäänkö ')+name+'?',34,white,True,802)
+        label(216,216,'Myös tämän liitännän SSH- ja Cockpit-yhteydet katkeavat.' if off else
+              'NetworkManager valitsee liitännälle sopivan yhteyden.',25,muted)
+        for x,title in [(495,'Peruuta'),(784,'Katkaise' if off else 'Yhdistä')]:
+            box(x,359,250,78,'2b4357')
+            centered(x+125,408,title,26,gold if off and x==784 else white,226)
+    elif kind=='cpu':
+        label(210,105,'Snapdragon 888   /   SM8350',32,white,True)
+        label(210,148,f'{len(cores)} ydintä   ·   ARM64   ·   Kuormitus {decimal(history[0][-1])} %',22,muted)
+        for i,(usage,now,peak) in enumerate(cores[:8]):
+            x=210+449*(i//4)
+            y=178+72*(i%4)
+            label(x,y+21,f'CPU {i}',20,white,True)
+            label(x+83,y+21,decimal(usage)+' %',20,mint,True)
+            label(x+192,y+21,now+' / '+peak+' GHz',20,muted)
+            box(x,y+38,397,7,'334a60')
+            if usage:
+                box(x,y+38,397*usage/100,7,mint)
+        label(210,482,'Taajuus nyt / enimmäistaajuus',18,muted)
+    elif kind=='log':
+        _,(timestamp,source,msg,priority)=modal
+        label(210,108,source,28,blue,True,780)
+        label(210,151,time.strftime('%d.%m.%Y   %H:%M:%S',time.localtime(timestamp)),22,muted)
+        import textwrap
+        for i,line in enumerate(textwrap.wrap(msg if isinstance(msg,JournalText) else caption(msg),59)[:7]):
+            label(210,207+36*i,line,22,white,False,863,raw=True)
+    else:
+        m,d = mem,disk
+        title,data = {
+            'ram':('Muisti',[('Käytössä',m.total-m.available),('Saatavilla',m.available),('Välimuisti',m.cached),('Yhteensä',m.total)]),
+            'disk':('Levytila   /   Btrfs',[('Käytössä',d.used),('Vapaana',d.free),('Yhteensä',d.total)])
+        }[kind]
+        label(48 if portrait else 210,320 if portrait else 111,title,30,white,True)
+        for i,(text,val) in enumerate(data):
+            yy = 480+i*120 if portrait else 202+i*72
+            label(48 if portrait else 210,yy,text,25,muted)
+            label(303 if portrait else 762,yy,decimal(val/1e9,2)+' GB',27,mint,True)
+
+
+def navigate(target,direction=None):
+    global limit_pending
+    limit_pending = None
+    global page,offset,transition,dim_menu,last_poll,language_menu
+    language_menu = False
+    dim_menu = False
+    if log_target:
+        select_container(None)
+    if target==page:
+        return
+    if target==3:
+        get_log()
+        last_poll = -10
+    transition = ('slide',direction or (1 if target>page else -1))
+    page,offset = target,0
+
+
+def gesture(start,end):
+    global offset,transition,modal
+    x,y = end
+    dx,dy = x-start[0],y-start[1]
+    if slider_hit(start):
+        move_slider(x)
+        return
+    if modal:
+        if max(abs(dx),abs(dy))<28:
+            if modal[0]=='restart':
+                left,upper = (282,719) if portrait else (648,362)
+                if left<=x<left+220 and upper<=y<upper+77:
+                    begin_restart(modal[1:])
+                modal = None
+                return
+            if modal[0]=='sim':
+                pin_tap(x,y)
+                return
+            ap_button = 46<=x<502 and 891<=y<968
+            if modal[0]=='wifi' and (ap_button if portrait else 641<=x<=1051 and 352<=y<=429):
+                if modal[1]['ap']:
+                    share('stop')
+                else:
+                    modal=('wifi-confirm',)
+                return
+            if modal[0]=='wifi-confirm' and (46<=x<502 and 798<=y<875 if portrait
+                                             else 737<=x<=1034 and 362<=y<=436):
+                share('start')
+                return
+            if modal[0]=='network' and (ap_button and x>=282 if portrait else 784<=x<=1034 and 359<=y<=437):
+                change_link(*modal[1:])
+            modal = None
+        return
+    if abs(dx)>75 and abs(dx)>abs(dy):
+        direction = 1 if dx<0 else -1
+        navigate((page+direction)%len(tabs),direction)
+    elif abs(dy)>36 and page:
+        old=offset
+        offset=max(0,min(limit(),offset-round(dy*1.35)))
+        if offset!=old:
+            transition=('scroll',old)
+    elif max(abs(dx),abs(dy))<28:
+        if 121<=x<177 and 12<=y<73:
+            rotate((angle+90)%360)
+        elif portrait and 1182<=y<H and 0<=x<W:
+            navigate(int(x*len(tabs)//W))
+        elif not portrait and y<90 and tab_start<=x<tab_start+tab_width*len(tabs):
+            navigate(int((x-tab_start)//tab_width))
+        elif page==5:
+            settings_tap(x,y)
+        elif page==4 and not visible_groups and 38<=x<303 and 250<=y<314:
+            navigate(5)
+        elif portrait and page==0:
+            if 89<=y<334 and (20<=x<267 or 281<=x<528):
+                modal=('cpu' if x<267 else 'ram',)
+            elif 350<=y<570 and 20<=x<528:
+                modal=('disk',)
+            elif 586<=y<987 and 20<=x<528:
+                if 354<=x<508 and 645<=y<699:
+                    share('show')
+                else:
+                    navigate(1)
+            elif 1003<=y<1163 and 20<=x<267:
+                navigate(2)
+        elif page==0 and 36<=x<1240:
+            i=int((x-36)//407)
+            if 104<=y<364:
+                modal=(('cpu','ram','disk')[i],)
+            elif 380<=y<492 and i<2:
+                if i==0 and 285<=x<=425 and 428<=y<492:
+                    share('show')
+                else:
+                    navigate(i+1)
+        elif page==1 and sim_available and (355<=x<528 and 87<=y<147 if portrait else 1010<=x<1242 and 93<=y<147):
+            pin_request()
+        elif page==2 and log_target:
+            if 88<=y<147:
+                if 20<=x<141:
+                    select_container(None)
+                elif W-154<=x<W-20:
+                    offset = 0
+        elif page in (1,2,3) and top<=y<bottom:
+            for yy,h,row in layout(offset):
+                if yy<=y<yy+h-10:
+                    if page==3:
+                        modal=('log',row)
+                    elif page==2:
+                        bx,by,bw,bh = restart_rect(yy)
+                        if row[0]!='Kontti' and 20<=x<W-20:
+                            collapsed_pods.symmetric_difference_update([row[:2]])
+                            offset = min(offset,limit())
+                        elif row[3] and not row[4] and bx<=x<bx+bw and by<=y<by+bh:
+                            if not restart_target:
+                                modal = ('restart',row[3],row[1])
+                        elif row[3] and 20<=x<W-20:
+                            select_container((row[3],row[1]))
+                    elif not pending and (351<=x<508 and yy+18<=y<yy+81 if portrait
+                                          else 1010<=x<=1212 and yy+30<=y<=yy+94):
+                        op=action(row[0])
+                        if op:
+                            modal=('network',row[0],op)
+                    break
+
+
+class Animation:
+    """One step per screen tick. Input stays live during transitions."""
+    def __init__(self,old,new,effect):
+        self.old,self.new = old,new
+        self.mode,self.value = effect[:2]
+        self.initial = effect[2] if len(effect)>2 else 0
+        if self.mode=='return':
+            # Slide back from the last preview, keeping the original tab active.
+            self.old = effect[3]
+            self.value = -self.value
+            self.initial = 1-self.initial
+        self.start = time.monotonic()
+        self.frame = cairo.ImageSurface(cairo.FORMAT_RGB24,W,H)
+        self.brush = cairo.Context(self.frame)
+        self.brush.set_source_surface(old if self.mode=='preview' else new)
+        self.brush.paint()
+
+    def step(self,now):
+        duration = max(.08,.16*(1-self.initial))
+        t = (now-self.start+1/60)/duration
+        if t>=1:
+            return self.new
+        progress = 1-(1-t)**3
+        if self.mode=='scroll':
+            return render(self.value+(offset-self.value)*progress)
+        return self.compose(self.initial+(1-self.initial)*progress)
+
+    def compose(self,progress):
+        brush = self.brush
+        brush.save()
+        brush.rectangle(0,80 if portrait else 86,W,1100 if portrait else 424)
+        brush.clip()
+        shift = round(W*progress)*self.value
+        for source,x in [(self.old,-shift),(self.new,self.value*W-shift)]:
+            brush.set_source_surface(source,x,0)
+            brush.paint()
+        brush.restore()
+        return self.frame
+
+
+class Finger:
+    """Track slot zero, including drivers without BTN_TOUCH emulation."""
+    def __init__(self, xmax, ymax, drag=None):
+        self.drag = drag or Drag()
+        self.xmax, self.ymax = xmax, ymax
+        self.slot = 0
+        self.down = False
+        self.start = self.x = self.y = None
+
+    def feed(self, kind, code, value, stamp=None):
+        ec = evdev.ecodes
+        if kind == ec.EV_ABS:
+            if code == ec.ABS_MT_SLOT:
+                self.slot = value
+            elif self.slot == 0:
+                if code == ec.ABS_MT_TRACKING_ID:
+                    self.down = value >= 0
+                elif code == ec.ABS_MT_POSITION_X:
+                    self.x = value
+                elif code == ec.ABS_MT_POSITION_Y:
+                    self.y = value
+        elif kind == ec.EV_SYN and code == ec.SYN_DROPPED:
+            self.drag.cancel()
+            self.__init__(self.xmax,self.ymax,self.drag)
+            return True
+        elif kind == ec.EV_SYN and code == ec.SYN_REPORT and None not in (self.x,self.y):
+            point = touch_point(self.x,self.y,self.xmax+1,self.ymax+1)
+            if self.down:
+                action = 1 if self.start is None else 2
+                self.start = point
+            elif self.start is not None:
+                action = 3
+                self.start = None
+            else:
+                return False
+            return self.drag.contact(time.monotonic_ns() if stamp is None else stamp,action,point)
+        return False
+
+
+def touchscreen():
+    for path in evdev.list_devices():
+        try:
+            d = evdev.InputDevice(path)
+            if d.name == "s6sy761" and evdev.ecodes.INPUT_PROP_DIRECT in d.input_props():
+                return d
+            d.close()
+        except OSError:
+            pass
+
+
+packet = struct.Struct('=QBHH')
+
+
+class Drag:
+    def __init__(self):
+        self.neighbours = {}
+        self.cancel()
+
+    @staticmethod
+    def cache_key(target):
+        return page,angle,language,charge_limit,target,frozenset(collapsed_pods) if target==2 else None
+
+    def prepare(self,now):
+        # One adjacent page per idle pass. Only cache ordinary tab content,
+        # never a popup (including Wi-Fi QR and SIM PIN) or a notification.
+        if self.start or modal or now<notice_until or abs(self.speed)>=35:
+            return
+        for direction in (1,-1):
+            target = (page+direction)%len(tabs)
+            key = self.cache_key(target)
+            cached,expires,image = self.neighbours.get(direction,(None,0,None))
+            if cached==key and now<expires:
+                continue
+            image = render(0,surface=image,view=target)
+            self.neighbours[direction] = key,now+5,image
+            break
+
+    def cancel(self):
+        self.start = self.preview = None
+        self.scrolling = self.sliding = False
+        self.speed = self.travel = 0
+
+    def feed(self,stamp,action,x,y):
+        return self.contact(stamp,action,touch_point(x,y,1644,3840))
+
+    def contact(self,stamp,action,point):
+        global offset,transition
+        if action==1:
+            self.stopping = abs(self.speed)>=35
+            self.cancel()
+            self.start = self.last = point
+            self.time = stamp
+            self.origin = offset
+            self.adjusting = slider_hit(point)
+            if self.adjusting:
+                move_slider(point[0])
+                return True
+            return False
+        if self.start is None:
+            return False
+        if self.adjusting:
+            move_slider(point[0])
+            if action==3:
+                self.start = None
+            return True
+        dx,dy = point[0]-self.start[0],point[1]-self.start[1]
+        if not (modal or self.scrolling or self.sliding):
+            if abs(dx)>12 and abs(dx)>abs(dy):
+                self.sliding = True
+            elif page and abs(dy)>9 and abs(dy)>abs(dx):
+                self.scrolling = True
+        if self.sliding:
+            self.direction = 1 if dx<0 else -1
+            self.distance = min(1,abs(dx)/W)
+            transition = None
+            if action==3:
+                if abs(dx)>75:
+                    navigate((page+self.direction)%len(tabs),self.direction)
+                    if self.preview and self.preview.value==self.direction:
+                        transition = ('slide',self.direction,self.displayed)
+                elif self.preview and self.displayed:
+                    transition = ('return',self.preview.value,self.displayed,self.preview.new)
+                self.cancel()
+            return True
+        if self.scrolling:
+            elapsed = (stamp-self.time)/1e9
+            if elapsed>.09:
+                self.speed = 0
+            elif elapsed>.002 and (action!=3 or point!=self.last):
+                velocity = (self.last[1]-point[1])/elapsed
+                self.speed = .55*self.speed+.45*max(-2200,min(2200,velocity))
+            self.last,self.time = point,stamp
+            offset = max(0,min(limit(),round(self.origin-dy)))
+            transition = None
+        if action==3:
+            if not self.scrolling and not self.stopping:
+                gesture(self.start,point)
+            self.start = None
+            self.scrolling = False
+            return True
+        return self.scrolling
+
+    def slide_frame(self,origin):
+        if not self.preview or self.preview.value!=self.direction:
+            target = (page+self.direction)%len(tabs)
+            key,expires,neighbour = self.neighbours.get(self.direction,(None,0,None))
+            if key!=self.cache_key(target) or time.monotonic()>=expires:
+                neighbour = render(0,view=target)
+            self.preview = Animation(origin,neighbour,('preview',self.direction))
+        # A release and several moves can arrive in one packet. Resume
+        # from what the user actually saw, not the last unpainted move.
+        self.displayed = self.distance
+        return self.preview.compose(self.displayed)
+
+    def coast(self,dt):
+        global offset
+        if self.start or abs(self.speed)<35 or dt<=0:
+            return False
+        # Integrate exponential deceleration, retaining subpixel travel when
+        # input or a timer wakes the loop between screen updates.
+        decay = math.exp(-7*dt)
+        self.travel += self.speed*(1-decay)/7
+        self.speed *= decay
+        delta = round(self.travel)
+        self.travel -= delta
+        if not delta:
+            return False
+        new = max(0,min(limit(),offset+delta))
+        if new==offset:
+            self.speed = 0
+            return False
+        offset = new
+        return True
+
+
+class Scanout:
+    """Scale dirty tiles into an ordinary buffer, then notify DRM via fbdev."""
+    def __init__(self,surface,stride,library='/usr/local/libexec/dashboard-blit.so'):
+        self.surface = surface
+        self.stride = stride
+        self.buf = surface.get_data()
+        self.previous = bytearray(548*1280*4)
+        self.last_angle = None
+        self.bands = bytearray(80)
+        try:
+            func = ctypes.CDLL(library).pdx_blit
+        except (OSError,AttributeError):
+            self.native = None
+            return
+        ptr,n = ctypes.c_void_p,ctypes.c_size_t
+        func.argtypes = [ptr,n,ptr,n,ptr,n,ctypes.c_int,ptr,n,ctypes.c_int,ctypes.c_int]
+        func.restype = ctypes.c_int
+        self.native = func
+
+    def blit(self,image):
+        if self.native:
+            src = image.get_data()
+            def address(buf):
+                return ctypes.addressof(ctypes.c_ubyte.from_buffer(buf))
+            pixels = self.native(address(src),len(src),address(self.previous),len(self.previous),
+                                 address(self.buf),len(self.buf),self.stride,
+                                 address(self.bands),len(self.bands),angle,angle!=self.last_angle)
+            if pixels>=0:
+                self.last_angle = angle
+                return pixels
+            self.native = None
+        ctx = cairo.Context(self.surface)
+        screen_transform(ctx)
+        ctx.set_source_surface(image)
+        ctx.get_source().set_filter(cairo.FILTER_NEAREST)
+        ctx.paint()
+        self.surface.flush()
+        self.bands[:] = b'\x01'*80
+        return W*H
+
+    def paint(self,fd,image):
+        if not self.blit(image):
+            return
+        # Contiguous changed bands are a single write. Merge short gaps
+        # to avoid requesting a separate display update for every row.
+        size = self.stride*32
+        for region in re.finditer(rb'\x01+(?:\x00{1,2}\x01+)*',self.bands):
+            pos,end = region.start()*size,region.end()*size
+            while pos<end:
+                written = os.pwrite(fd,self.buf[pos:end],pos)
+                if not written:
+                    raise OSError('Incomplete framebuffer write')
+                pos += written
+
+
+def main():
+    load_settings()
+    if '--portrait' in sys.argv or '--landscape' in sys.argv:
+        orient(0 if '--portrait' in sys.argv else 90)
+    if '--preview' in sys.argv:
+        sample()
+        worker.join()
+        render().write_to_png(sys.stdout.buffer)
+        return
+    fb = Path('/sys/class/graphics/fb0')
+    assert read(fb/'virtual_size')=='1096,2560' and read(fb/'bits_per_pixel')=='32'
+    stride = int(read(fb/'stride'))
+    buf = bytearray(stride*2560)
+    surface = cairo.ImageSurface.create_for_data(buf, cairo.FORMAT_RGB24,1096,2560,stride)
+    screen = Scanout(surface,stride)
+    fd = os.open('/dev/fb0',os.O_WRONLY)
+    tty.setcbreak(0)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    fcntl.ioctl(0,0x4b3a,1)  # KDSETMODE KD_GRAPHICS
+    try:
+        Path("/run/pdx-dashboard/mode").write_text("graphics")
+        if orientation_file.with_name('idle').exists():
+            save_setting(idle_runtime,idle_text(idle_settings))
+        display(fd,screen)
+    finally:
+        fcntl.ioctl(0,0x4b3a,0)  # KD_TEXT
+
+
+def display(fd,screen):
+    os.write(1,b'\033[2J\033[?25l')
+    global transition,modal,share_busy,share_until,last_poll,ssc_until
+    global requested_level,restart_target
+    sampler = ThreadPoolExecutor(max_workers=1,thread_name_prefix='metrics')
+    metrics = animation = None
+    frame_due = visibility_due = 0
+    dpms = next(Path('/sys/class/drm').glob('card*-DSI-1/dpms'),None)
+    header = None
+    record('Kojelauta','Kojelauta käynnistyi')
+    awake = None
+    previous_frame = None
+    drag = Drag()
+    stream = None
+    tick = time.monotonic()
+    opened = time.monotonic_ns()
+    touch = None
+    due = 0
+    dirty = True
+    while True:
+        if restart_results:
+            target,result = restart_results.popleft()
+            restart_target = None
+            report(result+' · '+target[1])
+            last_poll, due, dirty = -10, 0, True
+            drag.neighbours.clear()
+        while share_results:
+            token,result = share_results.popleft()
+            if token[0]=='sharing':
+                share_busy = False
+                last_poll = -10
+            if token is modal:
+                modal = result
+                share_until = time.monotonic()+45
+                dirty = True
+            del token,result
+        if finish_link():
+            due = 0
+        now = time.monotonic()
+        if now>=visibility_due:
+            if dpms is None or not dpms.exists():
+                dpms = next(Path('/sys/class/drm').glob('card*-DSI-1/dpms'),None)
+            visible = dpms is not None and read(dpms)=='On' and read('/sys/class/tty/tty0/active')=='tty1'
+            visibility_due = now+.1
+        if modal and modal[0] in ('sim','wifi','sharing','wifi-confirm','wifi-error'):
+            if not visible or time.monotonic() >= share_until:
+                clear_pin()
+                modal = previous_frame = None
+                dirty = True
+        if not visible and modal and modal[0]=='restart':
+            modal = previous_frame = None
+            dirty = True
+        if visible!=awake:
+            awake = visible
+            record('Näyttö','Käytössä' if awake else 'Sammutettu')
+            if awake:
+                due = 0
+                screen.last_angle = None
+                dirty = True
+            else:
+                transition = animation = requested_level = None
+                drag.cancel()
+                drag.neighbours.clear()
+                if touch:
+                    finger = Finger(finger.xmax,finger.ymax,drag)
+                if log_target:
+                    select_container(None)
+                    previous_frame = None
+                    dirty = True
+        if time.monotonic() >= due:
+            if touch is None and stream is None:
+                touch = touchscreen()
+                if touch:
+                    finger = Finger(touch.absinfo(53).max, touch.absinfo(54).max,drag)
+            if stream is None and touch is None:
+                try:
+                    stream = os.open('/run/pdx-touch/events',os.O_RDONLY|os.O_NONBLOCK)
+                except OSError:
+                    pass
+            if awake and metrics is None:
+                metrics = sampler.submit(collect_metrics)
+            due = time.monotonic()+1
+        if metrics is not None and metrics.done():
+            result,metrics = metrics,None
+            try:
+                sample(result.result())
+            except (OSError,psutil.Error):
+                report('Mittareiden lukeminen epäonnistui')
+            observe()
+            if page==3 and not offset and drag.start is None:
+                get_log()
+            updated = (battery,battery_mode,temp,time.strftime('%H:%M'),notice_until>now)
+            dirty |= page in (0,1,3) or (page==2 and not log_target) or header!=updated
+            header = updated
+        if awake and log_target and not offset and drag.start is None:
+            dirty |= poll_container(time.monotonic())
+        if not awake or page!=4 or 'motion' not in visible_groups:
+            ssc_until = 0
+        if awake and page==4:
+            if poll_sensors(time.monotonic()):
+                dirty = True
+            if sensor_results:
+                update_sensors(sensor_results.pop())
+                dirty = True
+        if awake and now>=frame_due:
+            dirty |= sync_brightness(now)
+            if not dirty and not animation and history[0]:
+                drag.prepare(now)
+            if dirty and history[0] and drag.sliding:
+                animation = transition = None
+                if previous_frame is None:
+                    previous_frame = render()
+                screen.paint(fd,drag.slide_frame(previous_frame))
+                frame_due = now+1/60
+                dirty = False
+            elif dirty and history[0] and not animation:
+                # Only a slide needs the previous pixels. Reuse the backing
+                # store for ordinary refreshes, drag and inertial scrolling.
+                new = render(surface=None if transition else previous_frame)
+                animation = (Animation(previous_frame,new,transition)
+                             if previous_frame is not None and transition else None)
+                transition = None
+                previous_frame = new
+                dirty = False
+                if not animation:
+                    screen.paint(fd,new)
+                    frame_due = now+1/60
+            if animation:
+                image = animation.step(time.monotonic())
+                screen.paint(fd,image)
+                frame_due = now+1/60
+                if image is animation.new:
+                    animation = None
+        inputs = [0]
+        if stream is not None:
+            inputs.append(stream)
+        if touch:
+            inputs.append(touch)
+        now = time.monotonic()
+        coasting = drag.start is None and abs(drag.speed)>=35
+        delay = .06 if awake else .1
+        if awake and (animation or coasting or (dirty and history[0])):
+            delay = min(delay,max(0,frame_due-now))
+        if awake and page==4 and 'motion' in visible_groups:
+            delay = min(delay,max(0,motion_due-now))
+        for dev in select.select(inputs,[],[],delay)[0]:
+            if dev == stream:
+                data = os.read(stream,packet.size*128)
+                if not data:
+                    os.close(stream)
+                    stream = None
+                    drag.cancel()
+                    dirty = True
+                for event in packet.iter_unpack(data):
+                    if awake and event[0]>=opened:
+                        if drag.feed(*event):
+                            dirty = True
+                            animation = None
+                continue
+            if dev == 0:
+                key = os.read(0,32)
+                if awake and key in (b'\033[D',b'\033[C'):
+                    drag.cancel()
+                    animation = None
+                    gesture((200,200),(400 if key.endswith(b'D') else 0,200))
+                    dirty = True
+                continue
+            try:
+                for e in dev.read():
+                    if awake and finger.feed(e.type,e.code,e.value,e.sec*10**9+e.usec*1000):
+                        dirty = True
+                        animation = None
+            except OSError:
+                touch.close()
+                touch = None
+                drag.cancel()
+                dirty = True
+        now = time.monotonic()
+        if awake and coasting:
+            dirty |= drag.coast(min(.05,now-tick))
+            if not dirty and now>=frame_due:
+                frame_due = now+1/60
+        tick = now
+
+
+if __name__ == '__main__':
+    main()

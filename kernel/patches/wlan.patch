@@ -1,0 +1,337 @@
+diff --git a/drivers/net/wireless/ath/ath11k/core.h b/drivers/net/wireless/ath/ath11k/core.h
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -153,6 +153,7 @@
+ 	ATH11K_HW_IPQ5018_HW10,
+ 	ATH11K_HW_QCA2066_HW21,
+ 	ATH11K_HW_QCA6698AQ_HW21,
++	ATH11K_HW_WCN6855_HW11,
+ };
+ 
+ enum ath11k_firmware_mode {
+diff --git a/drivers/net/wireless/ath/ath11k/pci.c b/drivers/net/wireless/ath/ath11k/pci.c
+--- a/drivers/net/wireless/ath/ath11k/pci.c
++++ b/drivers/net/wireless/ath/ath11k/pci.c
+@@ -923,7 +923,12 @@
+ #endif
+ };
+ 
+-static void ath11k_pci_read_hw_version(struct ath11k_base *ab, u32 *major, u32 *minor)
++/* Diagnostic opt-in. The PDX215 starts with WLAN unbound. */
++static bool pdx215_wlan;
++module_param(pdx215_wlan, bool, 0600);
++MODULE_PARM_DESC(pdx215_wlan, "Enable experimental Sony PDX215 WLAN on next PCI probe");
++
++static u32 ath11k_pci_read_hw_version(struct ath11k_base *ab, u32 *major, u32 *minor)
+ {
+ 	u32 soc_hw_version;
+ 
+@@ -935,6 +940,7 @@
+ 
+ 	ath11k_dbg(ab, ATH11K_DBG_PCI, "tcsr_soc_hw_version major %d minor %d\n",
+ 		   *major, *minor);
++	return soc_hw_version;
+ }
+ 
+ static int ath11k_pci_set_irq_affinity_hint(struct ath11k_pci *ab_pci,
+@@ -1032,8 +1038,19 @@
+ 			goto err_pci_free_region;
+ 		}
+ 		ab->id.bdf_search = ATH11K_BDF_SEARCH_BUS_AND_BOARD;
+-		ath11k_pci_read_hw_version(ab, &soc_hw_version_major,
+-					   &soc_hw_version_minor);
++		if (ath11k_pci_read_hw_version(ab, &soc_hw_version_major,
++					       &soc_hw_version_minor) == 0x400c0110 &&
++		    of_machine_is_compatible("sony,pdx215-generic") &&
++		    pdev->subsystem_vendor == PCI_VENDOR_ID_QCOM &&
++		    pdev->subsystem_device == 0x0108) {
++			ath11k_info(ab, "WCN6855 TCSR_SOC_HW_VERSION=0x400c0110\n");
++			if (!READ_ONCE(pdx215_wlan)) {
++				ret = -ENODEV;
++				goto err_pci_free_region;
++			}
++			ab->hw_rev = ATH11K_HW_WCN6855_HW11;
++			break;
++		}
+ 		switch (soc_hw_version_major) {
+ 		case 2:
+ 			switch (soc_hw_version_minor) {
+diff --git a/drivers/net/wireless/ath/ath11k/core.c b/drivers/net/wireless/ath/ath11k/core.c
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -2599,15 +2599,59 @@
+ 	ath11k_dbg(ab, ATH11K_DBG_BOOT, "reset started\n");
+ }
+ 
++/* Stock QCA6490 host and target CE2/3 both specify 3520-byte WMI.
++ * Keep the shared profiles immutable and use a separate firmware path.
++ */
++static int ath11k_pdx215_params(struct ath11k_base *ab)
++{
++	struct ath11k_hw_params *p = &ab->hw_params;
++	struct ce_pipe_config *target;
++	struct ce_attr *host;
++	int i;
++
++	if (p->ce_count != 9 || p->target_ce_count != 9)
++		return -EINVAL;
++
++	host = devm_kmemdup(ab->dev, p->host_ce_config,
++			    sizeof(*host) * p->ce_count, GFP_KERNEL);
++	target = devm_kmemdup(ab->dev, p->target_ce_config,
++			      sizeof(*target) * p->target_ce_count, GFP_KERNEL);
++	if (!host || !target)
++		return -ENOMEM;
++
++	for (i = 2; i <= 3; i++) {
++		if (le32_to_cpu(target[i].pipenum) != i)
++			return -EINVAL;
++		host[i].src_sz_max = 3520;
++		target[i].nbytes_max = cpu_to_le32(host[i].src_sz_max);
++	}
++
++	/* Match the QCA6490 host WMI receive ring on the Xperia. */
++	host[2].dest_nentries = 64;
++
++	p->name = "QCA6490 PDX215 experimental";
++	p->hw_rev = ab->hw_rev;
++	p->fw.dir = "WCN6855/hw1.1";
++	p->host_ce_config = host;
++	p->target_ce_config = target;
++	p->interface_modes = BIT(NL80211_IFTYPE_STATION) | BIT(NL80211_IFTYPE_AP);
++	return 0;
++}
++
+ static int ath11k_init_hw_params(struct ath11k_base *ab)
+ {
++	enum ath11k_hw_rev profile = ab->hw_rev;
++	int ret;
+ 	const struct ath11k_hw_params *hw_params = NULL;
+ 	int i;
+ 
++	if (profile == ATH11K_HW_WCN6855_HW11)
++		profile = ATH11K_HW_WCN6855_HW20;
++
+ 	for (i = 0; i < ARRAY_SIZE(ath11k_hw_params); i++) {
+ 		hw_params = &ath11k_hw_params[i];
+ 
+-		if (hw_params->hw_rev == ab->hw_rev)
++		if (hw_params->hw_rev == profile)
+ 			break;
+ 	}
+ 
+@@ -2617,6 +2661,11 @@
+ 	}
+ 
+ 	ab->hw_params = *hw_params;
++	if (ab->hw_rev == ATH11K_HW_WCN6855_HW11) {
++		ret = ath11k_pdx215_params(ab);
++		if (ret)
++			return ret;
++	}
+ 
+ 	ath11k_info(ab, "%s\n", ab->hw_params.name);
+ 
+diff --git a/drivers/net/wireless/ath/ath11k/pcic.c b/drivers/net/wireless/ath/ath11k/pcic.c
+--- a/drivers/net/wireless/ath/ath11k/pcic.c
++++ b/drivers/net/wireless/ath/ath11k/pcic.c
+@@ -148,7 +148,9 @@
+ 	for (i = 0; i < ARRAY_SIZE(ath11k_msi_config); i++) {
+ 		msi_config = &ath11k_msi_config[i];
+ 
+-		if (msi_config->hw_rev == ab->hw_rev)
++		if (msi_config->hw_rev == ab->hw_rev ||
++		    (ab->hw_rev == ATH11K_HW_WCN6855_HW11 &&
++		     msi_config->hw_rev == ATH11K_HW_WCN6855_HW20))
+ 			break;
+ 	}
+ 
+diff --git a/drivers/net/wireless/ath/ath11k/mhi.c b/drivers/net/wireless/ath/ath11k/mhi.c
+--- a/drivers/net/wireless/ath/ath11k/mhi.c
++++ b/drivers/net/wireless/ath/ath11k/mhi.c
+@@ -393,6 +393,7 @@
+ 		ath11k_mhi_config = &ath11k_mhi_config_qcn9074;
+ 		break;
+ 	case ATH11K_HW_QCA6390_HW20:
++	case ATH11K_HW_WCN6855_HW11:
+ 	case ATH11K_HW_WCN6855_HW20:
+ 	case ATH11K_HW_WCN6855_HW21:
+ 	case ATH11K_HW_QCA2066_HW21:
+diff --git a/drivers/net/wireless/ath/ath11k/hal.c b/drivers/net/wireless/ath/ath11k/hal.c
+--- a/drivers/net/wireless/ath/ath11k/hal.c
++++ b/drivers/net/wireless/ath/ath11k/hal.c
+@@ -1311,6 +1311,8 @@
+ 	s->reg_start[1] = HAL_SEQ_WCSS_UMAC_WBM_REG + HAL_WBM_RELEASE_RING_HP;
+ 
+ 	s = &hal->srng_config[HAL_WBM2SW_RELEASE];
++	if (ab->hw_rev == ATH11K_HW_WCN6855_HW11)
++		s->max_rings = 4;
+ 	s->reg_start[0] = HAL_SEQ_WCSS_UMAC_WBM_REG + HAL_WBM0_RELEASE_RING_BASE_LSB(ab);
+ 	s->reg_start[1] = HAL_SEQ_WCSS_UMAC_WBM_REG + HAL_WBM0_RELEASE_RING_HP;
+ 	s->reg_size[0] = HAL_WBM1_RELEASE_RING_BASE_LSB(ab) -
+diff --git a/drivers/net/wireless/ath/ath11k/mac.c b/drivers/net/wireless/ath/ath11k/mac.c
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -4008,6 +4008,15 @@
+ 	mutex_unlock(&ar->conf_mutex);
+ }
+ 
++static bool ath11k_mac_use_11d_offload(struct ath11k_base *ab)
++{
++	/* Sony disables autonomous 11d scans on the Sagami QCA6490.
++	 * Keep normal cfg80211 scans and firmware regulatory rules.
++	 */
++	return ab->hw_rev != ATH11K_HW_WCN6855_HW11 &&
++	       test_bit(WMI_TLV_SERVICE_11D_OFFLOAD, ab->wmi_ab.svc_map);
++}
++
+ static int ath11k_start_scan(struct ath11k *ar,
+ 			     struct scan_req_params *arg)
+ {
+@@ -4023,7 +4032,7 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	if (test_bit(WMI_TLV_SERVICE_11D_OFFLOAD, ar->ab->wmi_ab.svc_map)) {
++	if (ath11k_mac_use_11d_offload(ar->ab)) {
+ 		timeout = 5 * HZ;
+ 
+ 		if (ar->supports_6ghz)
+@@ -6962,7 +6971,7 @@
+ 	if (ar->vdev_id_11d_scan != ATH11K_11D_INVALID_VDEV_ID)
+ 		goto fin;
+ 
+-	if (!test_bit(WMI_TLV_SERVICE_11D_OFFLOAD, ar->ab->wmi_ab.svc_map))
++	if (!ath11k_mac_use_11d_offload(ar->ab))
+ 		goto fin;
+ 
+ 	if (ath11k_mac_vif_ap_active_any(ar->ab))
+@@ -6998,7 +7007,7 @@
+ 	int ret;
+ 	u32 vdev_id;
+ 
+-	if (!test_bit(WMI_TLV_SERVICE_11D_OFFLOAD, ar->ab->wmi_ab.svc_map))
++	if (!ath11k_mac_use_11d_offload(ar->ab))
+ 		return;
+ 
+ 	ath11k_dbg(ar->ab, ATH11K_DBG_MAC, "stop 11d scan\n");
+@@ -7280,7 +7289,7 @@
+ 			goto err_peer_del;
+ 		}
+ 
+-		if (test_bit(WMI_TLV_SERVICE_11D_OFFLOAD, ab->wmi_ab.svc_map)) {
++		if (ath11k_mac_use_11d_offload(ab)) {
+ 			reinit_completion(&ar->completed_11d_scan);
+ 			ar->state_11d = ATH11K_11D_PREPARING;
+ 		}
+@@ -10210,7 +10219,9 @@
+ 	}
+ 
+ 	if (supported_bands & WMI_HOST_WLAN_5G_CAP) {
+-		if (reg_cap->high_5ghz_chan >= ATH11K_MIN_6G_FREQ) {
++		/* The Sagami board configuration exposes only 2.4 and 5 GHz. */
++		if (ar->ab->hw_rev != ATH11K_HW_WCN6855_HW11 &&
++		    reg_cap->high_5ghz_chan >= ATH11K_MIN_6G_FREQ) {
+ 			channels = kmemdup(ath11k_6ghz_channels,
+ 					   sizeof(ath11k_6ghz_channels), GFP_KERNEL);
+ 			if (!channels) {
+@@ -10296,6 +10307,18 @@
+ 	ar->hw->wiphy->n_addresses = n_addresses;
+ }
+ 
++static void ath11k_mac_free_iface_combinations(struct ath11k *ar)
++{
++	struct wiphy *wiphy = ar->hw->wiphy;
++
++	if (!wiphy->iface_combinations)
++		return;
++	kfree(wiphy->iface_combinations[0].limits);
++	kfree(wiphy->iface_combinations);
++	wiphy->iface_combinations = NULL;
++	wiphy->n_iface_combinations = 0;
++}
++
+ static int ath11k_mac_setup_iface_combinations(struct ath11k *ar)
+ {
+ 	struct ath11k_base *ab = ar->ab;
+@@ -10303,6 +10326,10 @@
+ 	struct ieee80211_iface_limit *limits;
+ 	int n_limits, n_combos;
+ 	bool p2p;
++
++	/* Xperia supports one interface, either station or AP. */
++	if (ab->hw_rev == ATH11K_HW_WCN6855_HW11)
++		return 0;
+ 
+ 	p2p = ab->hw_params.interface_modes & BIT(NL80211_IFTYPE_P2P_DEVICE);
+ 
+@@ -10426,8 +10453,7 @@
+ 	kfree(ar->mac.sbands[NL80211_BAND_5GHZ].channels);
+ 	kfree(ar->mac.sbands[NL80211_BAND_6GHZ].channels);
+ 
+-	kfree(ar->hw->wiphy->iface_combinations[0].limits);
+-	kfree(ar->hw->wiphy->iface_combinations);
++	ath11k_mac_free_iface_combinations(ar);
+ 
+ 	kfree(ar->hw->wiphy->addresses);
+ 
+@@ -10690,8 +10716,7 @@
+ 	ieee80211_unregister_hw(ar->hw);
+ 
+ err_free_if_combs:
+-	kfree(ar->hw->wiphy->iface_combinations[0].limits);
+-	kfree(ar->hw->wiphy->iface_combinations);
++	ath11k_mac_free_iface_combinations(ar);
+ 
+ err_free_channels:
+ 	kfree(ar->mac.sbands[NL80211_BAND_2GHZ].channels);
+diff --git a/drivers/net/wireless/ath/ath11k/wmi.c b/drivers/net/wireless/ath/ath11k/wmi.c
+--- a/drivers/net/wireless/ath/ath11k/wmi.c
++++ b/drivers/net/wireless/ath/ath11k/wmi.c
+@@ -334,8 +334,32 @@
+ 			}), WMI_SEND_TIMEOUT_HZ);
+ 	}
+ 
+-	if (ret == -EAGAIN)
++	if (ret == -EAGAIN) {
+ 		ath11k_warn(wmi_ab->ab, "wmi command %d timeout\n", cmd_id);
++		if (ab->hw_rev == ATH11K_HW_WCN6855_HW11 &&
++		    (unsigned int)wmi->eid < ATH11K_HTC_EP_COUNT) {
++			struct ath11k_htc_ep *ep = &ab->htc.endpoint[wmi->eid];
++			struct ath11k_ce_ring *tx, *rx;
++			unsigned int seq, sent, done, received;
++			int credits;
++
++			spin_lock_bh(&ab->htc.tx_lock);
++			credits = ep->tx_credits;
++			seq = ep->seq_no;
++			spin_unlock_bh(&ab->htc.tx_lock);
++			spin_lock_bh(&ab->ce.ce_lock);
++			tx = ab->ce.ce_pipe[3].src_ring;
++			rx = ab->ce.ce_pipe[2].dest_ring;
++			sent = tx ? tx->write_index : UINT_MAX;
++			done = tx ? tx->sw_index : UINT_MAX;
++			received = rx ? rx->sw_index : UINT_MAX;
++			spin_unlock_bh(&ab->ce.ce_lock);
++			ath11k_warn(ab, "HTC seq=%u CE3 sent=%u done=%u CE2 received=%u\n",
++				    seq, sent, done, received);
++			ath11k_warn(ab, "WMI ep=%d credits=%d size=%u len=%u\n",
++				    wmi->eid, credits, ab->htc.target_credit_size, skb->len);
++		}
++	}
+ 
+ 	if (ret == -ENOBUFS)
+ 		ath11k_warn(wmi_ab->ab, "ce desc not available for wmi command %d\n",
+@@ -7806,6 +7830,12 @@
+ 		ath11k_warn(ab, "failed to extract scan event");
+ 		return;
+ 	}
++
++	if (ab->hw_rev == ATH11K_HW_WCN6855_HW11 &&
++	    (scan_ev.event_type == WMI_SCAN_EVENT_STARTED ||
++	     scan_ev.event_type == WMI_SCAN_EVENT_COMPLETED))
++		ath11k_info(ab, "scan vdev=%u event=%u reason=%u\n",
++			    scan_ev.vdev_id, scan_ev.event_type, scan_ev.reason);
+ 
+ 	rcu_read_lock();
+ 

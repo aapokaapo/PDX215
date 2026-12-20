@@ -1,0 +1,430 @@
+diff --git a/cs40l2x.c b/cs40l2x.c
+--- a/cs40l2x.c
++++ b/cs40l2x.c
+@@ -1345,7 +1345,7 @@
+ 			ret = -EPERM;
+ 			break;
+ 		}
+-		/* intentionally fall through */
++		fallthrough;
+ 	case CS40L2X_INDEX_DIAG:
+ 		if (cs40l2x->fw_desc->id == cs40l2x->fw_id_remap)
+ 			ret = cs40l2x_firmware_swap(cs40l2x,
+@@ -1519,13 +1519,13 @@
+ 	cs40l2x->pbq_repeat = 0;
+ 
+ 	pbq_str = pbq_str_alloc;
+-	strlcpy(pbq_str, buf, count);
++	strscpy(pbq_str, buf, count);
+ 
+ 	pbq_str_tok = strsep(&pbq_str, ",");
+ 
+ 	while (pbq_str_tok) {
+ 		pbq_seg = pbq_seg_alloc;
+-		pbq_seg_len = strlcpy(pbq_seg, strim(pbq_str_tok),
++		pbq_seg_len = strscpy(pbq_seg, strim(pbq_str_tok),
+ 				CS40L2X_PBQ_SEG_LEN_MAX + 1);
+ 		if (pbq_seg_len > CS40L2X_PBQ_SEG_LEN_MAX) {
+ 			ret = -E2BIG;
+@@ -2647,7 +2647,7 @@
+ 	mutex_lock(&cs40l2x->lock);
+ 
+ 	pwle_str = pwle_str_alloc;
+-	strlcpy(pwle_str, buf, count);
++	strscpy(pwle_str, buf, count);
+ 
+ 	pwle_str_tok = strsep(&pwle_str, ",");
+ 
+@@ -2658,7 +2658,7 @@
+ 		}
+ 
+ 		pwle_seg = pwle_seg_alloc;
+-		pwle_seg_len = strlcpy(pwle_seg, strim(pwle_str_tok),
++		pwle_seg_len = strscpy(pwle_seg, strim(pwle_str_tok),
+ 			CS40L2X_PWLE_SEG_LEN_MAX + 1);
+ 		if (pwle_seg_len > CS40L2X_PWLE_SEG_LEN_MAX) {
+ 			ret = -E2BIG;
+@@ -2705,7 +2705,7 @@
+ 					pwle_seg_tok = strsep(&pwle_seg, ":");
+ 
+ 					pwle_dec = pwle_dec_alloc;
+-					pwle_dec_len = strlcpy(pwle_dec,
++					pwle_dec_len = strscpy(pwle_dec,
+ 						strim(pwle_seg_tok),
+ 						CS40L2X_PWLE_SEG_LEN_MAX + 1);
+ 					if (pwle_dec_len >
+@@ -2745,7 +2745,7 @@
+ 				pwle_seg_tok = strsep(&pwle_seg, ":");
+ 
+ 				pwle_dec = pwle_dec_alloc;
+-				pwle_dec_len = strlcpy(pwle_dec,
++				pwle_dec_len = strscpy(pwle_dec,
+ 					strim(pwle_seg_tok),
+ 					CS40L2X_PWLE_SEG_LEN_MAX + 1);
+ 				if (pwle_dec_len > CS40L2X_PWLE_SEG_LEN_MAX) {
+@@ -2779,7 +2779,7 @@
+ 				pwle_dec_tok = pwle_seg_tok;
+ 
+ 				pwle_dec = pwle_dec_alloc;
+-				pwle_dec_len = strlcpy(pwle_dec,
++				pwle_dec_len = strscpy(pwle_dec,
+ 					strim(pwle_seg_tok),
+ 					CS40L2X_PWLE_SEG_LEN_MAX + 1);
+ 				if (pwle_dec_len > CS40L2X_PWLE_SEG_LEN_MAX) {
+@@ -2800,7 +2800,7 @@
+ 				pwle_seg_tok = strsep(&pwle_seg, ":");
+ 
+ 				pwle_dec = pwle_dec_alloc;
+-				pwle_dec_len = strlcpy(pwle_dec,
++				pwle_dec_len = strscpy(pwle_dec,
+ 					strim(pwle_seg_tok),
+ 					CS40L2X_PWLE_SEG_LEN_MAX + 1);
+ 				if (pwle_dec_len > CS40L2X_PWLE_SEG_LEN_MAX) {
+@@ -2883,7 +2883,7 @@
+ 				pwle_seg_tok = strsep(&pwle_seg, ":");
+ 
+ 				pwle_dec = pwle_dec_alloc;
+-				pwle_dec_len = strlcpy(pwle_dec,
++				pwle_dec_len = strscpy(pwle_dec,
+ 					strim(pwle_seg_tok),
+ 					CS40L2X_PWLE_SEG_LEN_MAX + 1);
+ 				if (pwle_dec_len > CS40L2X_PWLE_SEG_LEN_MAX) {
+@@ -2918,7 +2918,7 @@
+ 		goto err_exit;
+ 	}
+ 
+-	strlcpy(cs40l2x->pwle_str, buf, count);
++	strscpy(cs40l2x->pwle_str, buf, count);
+ 	cs40l2x->pwle_str_size = count;
+ 
+ 	cs40l2x->pwle_num_segs = num_segs;
+@@ -7252,7 +7252,7 @@
+ 	NULL,
+ };
+ 
+-static struct attribute_group cs40l2x_dev_attr_group = {
++static struct attribute_group cs40l2x_dev_attr_group __maybe_unused = {
+ 	.attrs = cs40l2x_dev_attrs,
+ };
+ 
+@@ -8205,9 +8205,14 @@
+ 		return;
+ 	}
+ 
++	ret = pm_runtime_resume_and_get(dev);
++	if (ret < 0) {
++		dev_err(dev, "Haptic resume failed: %d\n", ret);
++		return;
++	}
++
+ 	cs40l2x_set_safe_save_state(cs40l2x, CS40L2X_SAVE_UNSAFE);
+ 
+-	pm_runtime_get_sync(cs40l2x->dev);
+ 
+ 	/* handle interruption of special cases */
+ 	switch (cs40l2x->cp_trailer_index) {
+@@ -8256,6 +8261,7 @@
+ 				goto err_mutex;
+ 		}
+ 
++		fallthrough;
+ 	case CS40L2X_INDEX_VIBE:
+ 	case CS40L2X_INDEX_CONT_MIN ... CS40L2X_INDEX_CONT_MAX:
+ 	case CS40L2X_INDEX_QEST:
+@@ -8534,13 +8540,18 @@
+ 	struct device *dev = cs40l2x->dev;
+ 	int ret;
+ 
+-	pm_runtime_get_sync(cs40l2x->dev);
+ 
+ 	if (!cs40l2x->virtual_stored) {
+ 		dev_warn(dev, "Unsafe condition encountered.\n");
+ 		return;
+ 	}
+ 
++	ret = pm_runtime_resume_and_get(dev);
++	if (ret < 0) {
++		dev_err(dev, "Haptic resume failed: %d\n", ret);
++		return;
++	}
++
+ 	switch (cs40l2x->cp_trailer_index) {
+ 	case CS40L2X_INDEX_PEAK:
+ 		ret = cs40l2x_peak_capture(cs40l2x);
+@@ -8554,7 +8565,7 @@
+ 				cs40l2x->peak_gpio1_enable);
+ 		if (ret)
+ 			dev_err(dev, "Failed to restore GPIO1 configuration\n");
+-		/* intentionally fall through */
++		fallthrough;
+ 
+ 	case CS40L2X_INDEX_VIBE:
+ 	case CS40L2X_INDEX_CONT_MIN ... CS40L2X_INDEX_CONT_MAX:
+@@ -8724,12 +8735,7 @@
+ 		return ret;
+ 	}
+ 
+-	ret = sysfs_create_group(&cs40l2x->dev->kobj, &cs40l2x_dev_attr_group);
+-	if (ret) {
+-		dev_err(dev, "Failed to create sysfs group: %d\n", ret);
+-		return ret;
+-	}
+-
++	/* Expose LED playback only, without the Android tuning controls. */
+ 	return 0;
+ }
+ #endif /* CONFIG_ANDROID_TIMED_OUTPUT */
+@@ -9815,15 +9821,15 @@
+ 		if (!strncmp(cs40l2x->wt_file,
+ 				CS40L2X_WT_FILE_NAME_MISSING,
+ 				CS40L2X_WT_FILE_NAME_LEN_MAX))
+-			strlcpy(cs40l2x->wt_file,
++			strscpy(cs40l2x->wt_file,
+ 					CS40L2X_WT_FILE_NAME_DEFAULT,
+ 					CS40L2X_WT_FILE_NAME_LEN_MAX);
+ 
+ 		if (*wt_date != '\0')
+-			strlcpy(cs40l2x->wt_date, wt_date,
++			strscpy(cs40l2x->wt_date, wt_date,
+ 					CS40L2X_WT_FILE_DATE_LEN_MAX);
+ 		else
+-			strlcpy(cs40l2x->wt_date,
++			strscpy(cs40l2x->wt_date,
+ 					CS40L2X_WT_FILE_DATE_MISSING,
+ 					CS40L2X_WT_FILE_DATE_LEN_MAX);
+ 
+@@ -9873,8 +9879,11 @@
+ 
+ 	mutex_lock(&cs40l2x->lock);
+ 
+-	if (fw)
+-		ret = cs40l2x_coeff_file_parse(cs40l2x, fw);
++	if (!fw) {
++		dev_err(dev, "Missing haptic coefficients\n");
++		goto err_mutex;
++	}
++	ret = cs40l2x_coeff_file_parse(cs40l2x, fw);
+ 
+ 	if (!ret)
+ 		num_coeff_files = ++(cs40l2x->num_coeff_files);
+@@ -10119,15 +10128,15 @@
+ 				CS40L2X_DYN_F0_FILE_NAME,
+ 				CS40L2X_WT_FILE_NAME_LEN_MAX)))
+ 			continue;
+-		if (strncmp(cs40l2x->fw_desc->coeff_files[i],
++		if (!strncmp(cs40l2x->fw_desc->coeff_files[i],
+ 				CS40L2X_PAR_CONFIG_FILE_NAME,
+ 				CS40L2X_WT_FILE_NAME_LEN_MAX))
+ 			cs40l2x->par_bin_found = true;
+-		else if (strncmp(cs40l2x->fw_desc->coeff_files[i],
++		else if (!strncmp(cs40l2x->fw_desc->coeff_files[i],
+ 				CS40L2X_CLAB_CONFIG_FILE_NAME,
+ 				CS40L2X_WT_FILE_NAME_LEN_MAX))
+ 			cs40l2x->clab_bin_found = true;
+-		request_firmware_nowait(THIS_MODULE, FW_ACTION_HOTPLUG,
++		request_firmware_nowait(THIS_MODULE, true,
+ 				cs40l2x->fw_desc->coeff_files[i], dev,
+ 				GFP_KERNEL, cs40l2x, cs40l2x_coeff_file_load);
+ 	}
+@@ -10282,7 +10291,7 @@
+ 	if (ret1)
+ 		return ret1;
+ 
+-	strlcpy(cs40l2x->wt_file, wt_file, CS40L2X_WT_FILE_NAME_LEN_MAX);
++	strscpy(cs40l2x->wt_file, wt_file, CS40L2X_WT_FILE_NAME_LEN_MAX);
+ 
+ 	ret1 = regmap_write(regmap,
+ 			cs40l2x_dsp_reg(cs40l2x, "NUMBEROFWAVES",
+@@ -11898,7 +11907,7 @@
+ 		case CS40L2X_EVENT_CTRL_TRIG_STOP:
+ 			queue_work(cs40l2x->vibe_workqueue,
+ 					&cs40l2x->vibe_pbq_work);
+-			/* intentionally fall through */
++			fallthrough;
+ 		case CS40L2X_EVENT_CTRL_GPIO_STOP:
+ 			if (asp_timeout > 0)
+ 				hrtimer_start(&cs40l2x->asp_timer,
+@@ -11981,8 +11990,7 @@
+ 	{ .name = "cs40l2x-codec" },
+ };
+ 
+-static int cs40l2x_i2c_probe(struct i2c_client *i2c_client,
+-				const struct i2c_device_id *id)
++static int cs40l2x_i2c_probe(struct i2c_client *i2c_client)
+ {
+ 	int ret, i;
+ 	struct cs40l2x_private *cs40l2x;
+@@ -11999,14 +12007,11 @@
+ 
+ 	mutex_init(&cs40l2x->lock);
+ 
+-	hrtimer_init(&cs40l2x->pbq_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+-	cs40l2x->pbq_timer.function = cs40l2x_pbq_timer;
+-
+-	hrtimer_init(&cs40l2x->asp_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+-	cs40l2x->asp_timer.function = cs40l2x_asp_timer;
++	hrtimer_setup(&cs40l2x->pbq_timer, cs40l2x_pbq_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
++	hrtimer_setup(&cs40l2x->asp_timer, cs40l2x_asp_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+ 
+ 	cs40l2x->vibe_workqueue =
+-		alloc_ordered_workqueue("vibe_workqueue", WQ_HIGHPRI);
++		devm_alloc_ordered_workqueue(dev, "vibe_workqueue", WQ_HIGHPRI);
+ 	if (!cs40l2x->vibe_workqueue) {
+ 		dev_err(dev, "Failed to allocate workqueue\n");
+ 		return -ENOMEM;
+@@ -12017,7 +12022,7 @@
+ 	INIT_WORK(&cs40l2x->vibe_stop_work, cs40l2x_vibe_stop_worker);
+ 	INIT_WORK(&cs40l2x->vibe_mode_work, cs40l2x_vibe_mode_worker);
+ 
+-	ret = device_init_wakeup(cs40l2x->dev, true);
++	ret = devm_device_init_wakeup(dev);
+ 	if (ret) {
+ 		dev_err(dev, "Failed to initialize wakeup source\n");
+ 		return ret;
+@@ -12034,16 +12039,24 @@
+ 		return ret;
+ 	}
+ 
+-	for (i = 0; i < ARRAY_SIZE(cs40l2x_supplies); i++)
+-		cs40l2x->supplies[i].supply = cs40l2x_supplies[i];
+-
+-	cs40l2x->num_supplies = ARRAY_SIZE(cs40l2x_supplies);
++	/* Neither Sony PDX215 overlay describes switchable VA/VP rails.
++	 * Never substitute a dummy for a declared but unavailable rail.
++	 */
++	for (i = 0; i < ARRAY_SIZE(cs40l2x_supplies); i++) {
++		const char *name = cs40l2x_supplies[i];
++		struct regulator *rail;
++		char property[16];
++
++		snprintf(property, sizeof(property), "%s-supply", name);
++		if (of_machine_is_compatible("sony,pdx215-generic") &&
++		    !of_property_present(dev->of_node, property))
++			continue;
+ 
+-	ret = devm_regulator_bulk_get(dev, cs40l2x->num_supplies,
+-			cs40l2x->supplies);
+-	if (ret) {
+-		dev_err(dev, "Failed to request core supplies: %d\n", ret);
+-		return ret;
++		rail = devm_regulator_get_optional(dev, name);
++		if (IS_ERR(rail))
++			return dev_err_probe(dev, PTR_ERR(rail), "Failed to get %s\n", name);
++		cs40l2x->supplies[cs40l2x->num_supplies].supply = name;
++		cs40l2x->supplies[cs40l2x->num_supplies++].consumer = rail;
+ 	}
+ 
+ 	if (pdata) {
+@@ -12077,10 +12090,10 @@
+ 
+ 	cs40l2x->autosuspend_delay = CS40L2X_AUTOSUSPEND_DELAY_MS;
+ 
+-	strlcpy(cs40l2x->wt_file,
++	strscpy(cs40l2x->wt_file,
+ 			CS40L2X_WT_FILE_NAME_MISSING,
+ 			CS40L2X_WT_FILE_NAME_LEN_MAX);
+-	strlcpy(cs40l2x->wt_date,
++	strscpy(cs40l2x->wt_date,
+ 			CS40L2X_WT_FILE_DATE_MISSING,
+ 			CS40L2X_WT_FILE_DATE_LEN_MAX);
+ 
+@@ -12132,7 +12145,8 @@
+ 	for (i = 0; i < CS40L2X_NUM_HW_ERRS; i++)
+ 		cs40l2x->hw_err_mask |= cs40l2x_hw_errs[i].irq_mask;
+ 
+-	ret = regulator_bulk_enable(cs40l2x->num_supplies, cs40l2x->supplies);
++	ret = cs40l2x->num_supplies ?
++		regulator_bulk_enable(cs40l2x->num_supplies, cs40l2x->supplies) : 0;
+ 	if (ret) {
+ 		dev_err(dev, "Failed to enable core supplies: %d\n", ret);
+ 		return ret;
+@@ -12140,8 +12154,10 @@
+ 
+ 	cs40l2x->reset_gpio = devm_gpiod_get_optional(dev, "reset",
+ 			GPIOD_OUT_LOW);
+-	if (IS_ERR(cs40l2x->reset_gpio))
+-		return PTR_ERR(cs40l2x->reset_gpio);
++	if (IS_ERR(cs40l2x->reset_gpio)) {
++		ret = PTR_ERR(cs40l2x->reset_gpio);
++		goto disable_supplies;
++	}
+ 
+ 	/* satisfy reset pulse width specification (with margin) */
+ 	usleep_range(2000, 2100);
+@@ -12197,10 +12213,6 @@
+ 	if (ret)
+ 		goto err;
+ 
+-	request_firmware_nowait(THIS_MODULE, FW_ACTION_HOTPLUG,
+-			cs40l2x->fw_desc->fw_file, dev, GFP_KERNEL, cs40l2x,
+-			cs40l2x_firmware_load);
+-
+ 	ret = devm_mfd_add_devices(dev, PLATFORM_DEVID_NONE, cs40l2x_devs,
+ 				ARRAY_SIZE(cs40l2x_devs), NULL, 0, NULL);
+ 	if (ret) {
+@@ -12208,16 +12220,23 @@
+ 		goto err;
+ 	}
+ 
++	ret = request_firmware_nowait(THIS_MODULE, true,
++			cs40l2x->fw_desc->fw_file, dev, GFP_KERNEL, cs40l2x,
++			cs40l2x_firmware_load);
++
++	if (ret)
++		goto err;
+ 	return 0;
+ err:
+ 	gpiod_set_value_cansleep(cs40l2x->reset_gpio, 0);
+-
+-	regulator_bulk_disable(cs40l2x->num_supplies, cs40l2x->supplies);
++disable_supplies:
++	if (cs40l2x->num_supplies)
++		regulator_bulk_disable(cs40l2x->num_supplies, cs40l2x->supplies);
+ 
+ 	return ret;
+ }
+ 
+-static int cs40l2x_i2c_remove(struct i2c_client *i2c_client)
++static void cs40l2x_i2c_remove(struct i2c_client *i2c_client)
+ {
+ 	struct cs40l2x_private *cs40l2x = i2c_get_clientdata(i2c_client);
+ 
+@@ -12238,8 +12257,6 @@
+ #else
+ 		led_classdev_unregister(&cs40l2x->led_dev);
+ 
+-		sysfs_remove_group(&cs40l2x->dev->kobj,
+-				&cs40l2x_dev_attr_group);
+ #endif /* CONFIG_ANDROID_TIMED_OUTPUT */
+ 	}
+ 
+@@ -12251,19 +12268,15 @@
+ 		cancel_work_sync(&cs40l2x->vibe_pbq_work);
+ 		cancel_work_sync(&cs40l2x->vibe_stop_work);
+ 		cancel_work_sync(&cs40l2x->vibe_mode_work);
+-
+-		destroy_workqueue(cs40l2x->vibe_workqueue);
+ 	}
+ 
+-	device_init_wakeup(cs40l2x->dev, false);
+-
+ 	gpiod_set_value_cansleep(cs40l2x->reset_gpio, 0);
+ 
+-	regulator_bulk_disable(cs40l2x->num_supplies, cs40l2x->supplies);
++	if (cs40l2x->num_supplies)
++		regulator_bulk_disable(cs40l2x->num_supplies, cs40l2x->supplies);
+ 
+ 	mutex_destroy(&cs40l2x->lock);
+ 
+-	return 0;
+ }
+ 
+ static int __maybe_unused cs40l2x_suspend(struct device *dev)
+@@ -12363,6 +12376,7 @@
+ static struct i2c_driver cs40l2x_i2c_driver = {
+ 	.driver = {
+ 		.name = "cs40l2x",
++		.suppress_bind_attrs = true,
+ 		.of_match_table = cs40l2x_of_match,
+ 		.pm = &cs40l2x_pm_ops,
+ 	},

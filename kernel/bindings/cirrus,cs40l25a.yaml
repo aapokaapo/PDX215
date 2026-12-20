@@ -1,0 +1,88 @@
+{
+  "$id": "http://devicetree.org/schemas/input/cirrus,cs40l25a.yaml#",
+  "$schema": "http://devicetree.org/meta-schemas/core.yaml#",
+  "title": "Sony PDX215 Cirrus CS40L25A local hardware constraints",
+  "properties": {
+    "compatible": {
+      "const": "cirrus,cs40l25a"
+    },
+    "reg": {
+      "maxItems": 1
+    },
+    "interrupts": {
+      "maxItems": 1
+    },
+    "reset-gpios": {
+      "maxItems": 1
+    },
+    "cirrus,boost-ind-nanohenry": {
+      "$ref": "/schemas/types.yaml#/definitions/uint32",
+      "const": 1000
+    },
+    "cirrus,boost-cap-microfarad": {
+      "$ref": "/schemas/types.yaml#/definitions/uint32",
+      "const": 15
+    },
+    "cirrus,boost-ipk-milliamp": {
+      "$ref": "/schemas/types.yaml#/definitions/uint32",
+      "const": 4000
+    },
+    "cirrus,hiber-enable": {
+      "type": "boolean"
+    },
+    "cirrus,fw-id-remap": {
+      "$ref": "/schemas/types.yaml#/definitions/uint32",
+      "const": 1310928
+    },
+    "cirrus,f0-default": {
+      "$ref": "/schemas/types.yaml#/definitions/uint32",
+      "const": 1736704
+    },
+    "cirrus,f0-min": {
+      "$ref": "/schemas/types.yaml#/definitions/uint32",
+      "const": 1572864
+    },
+    "cirrus,f0-max": {
+      "$ref": "/schemas/types.yaml#/definitions/uint32",
+      "const": 1966080
+    },
+    "cirrus,redc-default": {
+      "$ref": "/schemas/types.yaml#/definitions/uint32",
+      "const": 290923
+    },
+    "cirrus,redc-min": {
+      "$ref": "/schemas/types.yaml#/definitions/uint32",
+      "const": 261831
+    },
+    "cirrus,redc-max": {
+      "$ref": "/schemas/types.yaml#/definitions/uint32",
+      "const": 320015
+    },
+    "cirrus,auto-recovery": {
+      "type": "boolean"
+    },
+    "cirrus,dyn-f0-disable": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "compatible",
+    "reg",
+    "interrupts",
+    "reset-gpios",
+    "cirrus,boost-ind-nanohenry",
+    "cirrus,boost-cap-microfarad",
+    "cirrus,boost-ipk-milliamp",
+    "cirrus,hiber-enable",
+    "cirrus,fw-id-remap",
+    "cirrus,f0-default",
+    "cirrus,f0-min",
+    "cirrus,f0-max",
+    "cirrus,redc-default",
+    "cirrus,redc-min",
+    "cirrus,redc-max",
+    "cirrus,auto-recovery",
+    "cirrus,dyn-f0-disable"
+  ],
+  "additionalProperties": false
+}

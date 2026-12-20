@@ -1,0 +1,362 @@
+diff --git a/drivers/gpu/drm/panel/Kconfig b/drivers/gpu/drm/panel/Kconfig
+--- a/drivers/gpu/drm/panel/Kconfig
++++ b/drivers/gpu/drm/panel/Kconfig
+@@ -12,1 +12,10 @@
++config DRM_PANEL_SONY_PDX215
++	tristate "Sony Xperia 1 III retained dual DSI panel"
++	depends on OF && DRM_MIPI_DSI && BACKLIGHT_CLASS_DEVICE
++	help
++	  Take over the first panel variant on Sony Xperia 1 III using
++	  bootloader-retained power and dual DSI configuration. Cold panel
++	  initialization is not supported.
++	  The panel must already be running when Linux takes control.
++
+ config DRM_PANEL_ABT_Y030XX067A
+diff --git a/drivers/gpu/drm/panel/Makefile b/drivers/gpu/drm/panel/Makefile
+--- a/drivers/gpu/drm/panel/Makefile
++++ b/drivers/gpu/drm/panel/Makefile
+@@ -148,3 +148,4 @@
+ obj-$(CONFIG_DRM_PANEL_VISIONOX_R66451) += panel-visionox-r66451.o
+ obj-$(CONFIG_DRM_PANEL_WIDECHIPS_WS2401) += panel-widechips-ws2401.o
+ obj-$(CONFIG_DRM_PANEL_XINPENG_XPP055C272) += panel-xinpeng-xpp055c272.o
++obj-$(CONFIG_DRM_PANEL_SONY_PDX215) += panel-pdx215.o
+diff --git a/drivers/gpu/drm/panel/panel-pdx215.c b/drivers/gpu/drm/panel/panel-pdx215.c
+new file mode 100644
+--- /dev/null
++++ b/drivers/gpu/drm/panel/panel-pdx215.c
+@@ -0,0 +1,335 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* PDX215 panel 1, retained bootloader state only. No reset or rail control. */
++#include <linux/backlight.h>
++#include <linux/mutex.h>
++#include <video/mipi_display.h>
++#include <linux/delay.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/of_graph.h>
++#include <drm/display/drm_dsc.h>
++#include <drm/drm_connector.h>
++#include <drm/drm_mipi_dsi.h>
++#include <drm/drm_modes.h>
++#include <drm/drm_panel.h>
++
++static bool compare_wake;
++module_param(compare_wake, bool, 0600);
++MODULE_PARM_DESC(compare_wake, "Compare one additional status read after the next display-on");
++
++struct pdx_panel {
++	struct drm_panel panel;
++	struct mipi_dsi_device *left, *right;
++	struct drm_dsc_config dsc;
++	struct mutex bl_lock;
++	u16 level;
++	bool lit;
++	bool off_confirmed;
++	bool prepared_valid;
++	bool prepared_on;
++};
++
++#define to_pdx(p) container_of(p, struct pdx_panel, panel)
++
++/*
++ * Sony timing@0 uses 1191321360 bit/s per lane and a 7680 us window.
++ * In command mode msm/dsi counts blanking as transfer overhead, while
++ * DSC compresses only active pixels. Express that budget in the front
++ * porch, rounding down to a whole clock per link. Keep 60 Hz and the
++ * physical sync width and back porch. This is not a video mode.
++ */
++#define PDX_VTOTAL 2756
++#define PDX_LINK_TOTAL (1191321360 / (6 * 60 * PDX_VTOTAL))
++#define PDX_DSC_WIDTH ((548 * 8 + 23) / 24)
++#define PDX_HTOTAL (2 * (548 + PDX_LINK_TOTAL - PDX_DSC_WIDTH))
++
++static const struct drm_display_mode pdx_default = {
++	.hdisplay = 1096,
++	.hsync_start = PDX_HTOTAL - 32,
++	.hsync_end = PDX_HTOTAL - 16,
++	.htotal = PDX_HTOTAL,
++	.vdisplay = 2560, .vsync_start = 2740, .vsync_end = 2748, .vtotal = PDX_VTOTAL,
++	.clock = (PDX_HTOTAL * PDX_VTOTAL * 60 + 500) / 1000,
++	.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
++};
++
++static int pdx_modes(struct drm_panel *panel, struct drm_connector *connector)
++{
++	struct drm_display_mode *mode = drm_mode_duplicate(connector->dev, &pdx_default);
++
++	if (!mode)
++		return -ENOMEM;
++	drm_mode_set_name(mode);
++	drm_mode_probed_add(connector, mode);
++	connector->display_info.width_mm = 65;
++	connector->display_info.height_mm = 152;
++	connector->display_info.bpc = 8;
++	return 1;
++}
++
++/* Origin: Sony panel-status-value 0x9c. Only DISPLAY may change. */
++static int pdx_status(struct pdx_panel *ctx)
++{
++	u8 mode;
++	int ret = mipi_dsi_dcs_get_power_mode(ctx->left, &mode);
++
++	if (ret) {
++		dev_warn(&ctx->left->dev, "PDX076 DCS power read failed %d\n", ret);
++		return ret;
++	}
++	dev_info(&ctx->left->dev, "PDX076 DCS power mode=0x%02x\n", mode);
++	if (mode == 0x9c)
++		return 1;
++	if (mode == (0x9c & ~MIPI_DSI_DCS_POWER_MODE_DISPLAY))
++		return 0;
++	return -EIO;
++}
++
++/* Do not replace the firmware level during the retained-panel handover. */
++static int pdx_bl_get(struct backlight_device *bd)
++{
++	struct pdx_panel *ctx = bl_get_data(bd);
++	u8 data[2] = {};
++	ssize_t ret;
++
++	mutex_lock(&ctx->bl_lock);
++	if (!ctx->lit) {
++		ret = 0;
++	} else if (ctx->level) {
++		ret = ctx->level;
++	} else {
++		ret = mipi_dsi_dcs_read(ctx->left, MIPI_DCS_GET_DISPLAY_BRIGHTNESS,
++					data, sizeof(data));
++		if (ret == sizeof(data)) {
++			ret = (data[0] << 8) | data[1];
++			if (ret > 4095)
++				ret = -ERANGE;
++		} else if (ret >= 0) {
++			ret = -EIO;
++		}
++	}
++	mutex_unlock(&ctx->bl_lock);
++	return ret;
++}
++
++static int pdx_bl_update(struct backlight_device *bd)
++{
++	struct pdx_panel *ctx = bl_get_data(bd);
++	int value = bd->props.brightness;
++	int ret = 0;
++
++	if (value < 1 || value > 4095)
++		return -EINVAL;
++
++	mutex_lock(&ctx->bl_lock);
++	if (ctx->lit)
++		ret = mipi_dsi_dcs_set_display_brightness_large(ctx->right, value);
++	if (!ret)
++		ctx->level = value;
++	mutex_unlock(&ctx->bl_lock);
++	return ret;
++}
++
++/* DPMS belongs to the panel callbacks, not fbdev blank notifications. */
++static bool pdx_bl_controls(struct backlight_device *bd, struct device *dev)
++{
++	return false;
++}
++
++static const struct backlight_ops pdx_bl_ops = {
++	.update_status = pdx_bl_update,
++	.get_brightness = pdx_bl_get,
++	.controls_device = pdx_bl_controls,
++};
++
++static int pdx_prepare(struct drm_panel *panel)
++{
++	struct pdx_panel *ctx = to_pdx(panel);
++	/* The panel retains power across DPMS. Consume verified OFF once. */
++	int ret = ctx->off_confirmed ? 0 : pdx_status(ctx);
++
++	ctx->off_confirmed = false;
++
++	/* Avoid a second DCS read before DISPLAY_ON on bonded DSI. */
++	ctx->prepared_valid = ret >= 0;
++	ctx->prepared_on = ret == 1;
++
++	return ret < 0 ? ret : 0;
++}
++
++static int pdx_switch(struct pdx_panel *ctx, bool on)
++{
++	struct mipi_dsi_device *tx = ctx->right;
++	unsigned long flags = tx->mode_flags;
++	int state = on && ctx->prepared_valid ? ctx->prepared_on :
++		    ctx->lit ? 1 : pdx_status(ctx);
++	int ret;
++
++	ctx->prepared_valid = false;
++	if (state < 0 || state == on)
++		return state < 0 ? state : 0;
++
++	/* msm_dsi_manager_cmd_xfer triggers both synced links from DSI1.
++	 * Sony uses HS for display off and LP for post-panel-on.
++	 */
++	if (on) {
++		ret = mipi_dsi_dcs_set_display_on(tx);
++	} else {
++		tx->mode_flags &= ~MIPI_DSI_MODE_LPM;
++		ret = mipi_dsi_dcs_set_display_off(tx);
++		tx->mode_flags = flags;
++	}
++	if (ret)
++		return ret;
++	/* Allow one 60 Hz frame before reading back the display bit. */
++	msleep(20);
++	state = pdx_status(ctx);
++	if (state < 0) {
++		/* An acknowledged DISPLAY_OFF with unknown readback must still
++		 * allow a subsequent prepare. DRM skips enable if disable fails.
++		 */
++		return on ? state : 1;
++	}
++	if (on && state == 1 && xchg(&compare_wake, false)) {
++		/* No intervening DCS write. Keep the first verified state. */
++		usleep_range(5000, 6000);
++		ret = pdx_status(ctx);
++		dev_info(&ctx->left->dev, "DSI wake comparison result=%d\n", ret);
++	}
++	return state == on ? 0 : -EIO;
++}
++
++static int pdx_enable(struct drm_panel *panel)
++{
++	struct pdx_panel *ctx = to_pdx(panel);
++	int ret;
++
++	ctx->off_confirmed = false;
++	ret = pdx_switch(ctx, true);
++
++	if (ret)
++		return ret;
++
++	/* ANA6707 TE line zero experiment, LP broadcast via the bonded DSI1 link. */
++	ret = mipi_dsi_dcs_set_tear_scanline(ctx->right, 0x0000);
++	dev_info(&ctx->left->dev, "PDX076 TE scanline=0x0000 tx=%d\n", ret);
++	if (ret < 0)
++		return ret;
++	mutex_lock(&ctx->bl_lock);
++	ctx->lit = true;
++	if (ctx->level) {
++		ret = mipi_dsi_dcs_set_display_brightness_large(ctx->right, ctx->level);
++		if (ret)
++			dev_warn(&ctx->left->dev, "PDX076 brightness restore failed %d\n", ret);
++	}
++	mutex_unlock(&ctx->bl_lock);
++	return 0;
++}
++
++static int pdx_disable(struct drm_panel *panel)
++{
++	struct pdx_panel *ctx = to_pdx(panel);
++	int ret;
++
++	mutex_lock(&ctx->bl_lock);
++	ret = pdx_switch(ctx, false);
++	ctx->off_confirmed = !ret;
++	if (!ret || ret == 1)
++		ctx->lit = false;
++	mutex_unlock(&ctx->bl_lock);
++	return ret == 1 ? 0 : ret;
++}
++
++static const struct drm_panel_funcs pdx_funcs = {
++	.get_modes = pdx_modes,
++	.prepare = pdx_prepare,
++	.enable = pdx_enable,
++	.disable = pdx_disable,
++};
++
++static int pdx_probe(struct mipi_dsi_device *left)
++{
++	const struct mipi_dsi_device_info info = { .type = "pdx215-secondary" };
++	struct device *dev = &left->dev;
++	struct backlight_device *bl;
++	const struct backlight_properties props = {
++		.type = BACKLIGHT_RAW,
++		.max_brightness = 4095,
++		.brightness = 1024,
++	};
++	struct mipi_dsi_host *host;
++	struct device_node *other;
++	struct pdx_panel *ctx;
++	int i, ret;
++
++	if (!of_machine_is_compatible("sony,pdx215-generic") || left->channel)
++		return -ENODEV;
++
++	other = of_graph_get_remote_node(dev->of_node, 1, -1);
++	if (!other)
++		return -EINVAL;
++	host = of_find_mipi_dsi_host_by_node(other);
++	of_node_put(other);
++	if (!host)
++		return -EPROBE_DEFER;
++	if (host == left->host)
++		return -EINVAL;
++
++	ctx = devm_drm_panel_alloc(dev, struct pdx_panel, panel, &pdx_funcs,
++				   DRM_MODE_CONNECTOR_DSI);
++	if (IS_ERR(ctx))
++		return PTR_ERR(ctx);
++	mutex_init(&ctx->bl_lock);
++	ctx->left = left;
++	ctx->right = devm_mipi_dsi_device_register_full(dev, host, &info);
++	if (IS_ERR(ctx->right))
++		return PTR_ERR(ctx->right);
++
++	ctx->dsc = (struct drm_dsc_config) {
++		.dsc_version_major = 1, .dsc_version_minor = 1,
++		.slice_width = 548, .slice_height = 32, .slice_count = 1,
++		.bits_per_component = 8, .bits_per_pixel = 8 << 4,
++		.block_pred_enable = true,
++	};
++	ctx->panel.prepare_prev_first = true;
++	ret = devm_drm_panel_add(dev, &ctx->panel);
++	if (ret)
++		return ret;
++	for (i = 0; i < 2; ++i) {
++		struct mipi_dsi_device *dsi = i ? ctx->right : ctx->left;
++		struct device_node *np = dsi->host->dev->of_node;
++
++		if (!of_property_read_bool(np, "qcom,dual-dsi-mode") ||
++		    !of_property_read_bool(np, "qcom,sync-dual-dsi"))
++			return -EINVAL;
++		dsi->lanes = 4;
++		dsi->format = MIPI_DSI_FMT_RGB888;
++		dsi->mode_flags = MIPI_DSI_MODE_LPM;
++		dsi->dsc = &ctx->dsc;
++		ret = devm_mipi_dsi_attach(dev, dsi);
++		if (ret)
++			return ret;
++	}
++	bl = devm_backlight_device_register(dev, "pdx215", dev, ctx,
++					    &pdx_bl_ops, &props);
++	if (IS_ERR(bl))
++		dev_warn(dev, "PDX076 brightness unavailable %ld\n", PTR_ERR(bl));
++	return 0;
++}
++
++static const struct of_device_id pdx_of_match[] = {
++	{ .compatible = "sony,pdx215-panel1-retained" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, pdx_of_match);
++
++static struct mipi_dsi_driver pdx_driver = {
++	.probe = pdx_probe,
++	.driver = {
++		.name = "panel-pdx215",
++		.of_match_table = pdx_of_match,
++	},
++};
++module_mipi_dsi_driver(pdx_driver);
++MODULE_LICENSE("GPL");
++MODULE_DESCRIPTION("PDX215 panel 1 retained-state experiment");

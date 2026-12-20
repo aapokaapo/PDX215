@@ -1,0 +1,9 @@
+[Unit]
+Description=Confirm Xperia shutdown and wait for key release
+ConditionPathExists=/run/pdx-poweroff
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/unlink /run/pdx-poweroff
+ExecStart=/usr/local/libexec/pdx-device release
+ExecStart=/usr/bin/systemctl --no-block poweroff

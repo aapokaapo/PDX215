@@ -1,0 +1,13 @@
+[Unit]
+Description=Xperia battery thermal ceiling
+ConditionPathExists=/sys/firmware/devicetree/base/soc@0/usb@a600000
+After=systemd-modules-load.service
+
+[Service]
+Type=exec
+ExecStart=/usr/local/libexec/pdx-device thermal
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

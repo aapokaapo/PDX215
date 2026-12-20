@@ -1,0 +1,2 @@
+SUBSYSTEM=="graphics", KERNEL=="fb0", ATTR{name}=="msm-kmsdrmfb", GROUP="pdx-dashboard", MODE="0660"
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_TOUCHSCREEN}=="1", GROUP="pdx-dashboard", MODE="0660"

@@ -1,0 +1,52 @@
+"""Offline regression checks. Never open a phone, partition or real boot image."""
+import gzip
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from boot import package
+from fedora import build
+
+
+class BuildTests(unittest.TestCase):
+    def test_layout(self):
+        raw=b'ARM64 test'*40
+        compressed=gzip.compress(raw)
+        dtb=struct.pack('>II',0xd00dfeed,8)
+        self.assertEqual(package.validate_layout(raw,compressed,dtb,b'ram'),3*4096)
+        for args in ((b'other',compressed,dtb,b'x'),(raw,compressed,dtb+b'x',b'x')):
+            with self.assertRaises(ValueError):
+                package.validate_layout(*args)
+        with patch.object(package,'CAPACITY',4096),self.assertRaises(ValueError):
+            package.validate_layout(raw,compressed,dtb,b'x')
+        with patch.object(package,'OFFSET',0x8001),self.assertRaises(ValueError):
+            package.validate_layout(raw,compressed,dtb,b'x')
+
+    def test_recovery_required(self):
+        with patch.dict('os.environ',RECOVERY_BOOT='/nonexistent/stock/boot.img'),self.assertRaises(ValueError):
+            package.recovery()
+
+    def test_only_reviewed_firmware(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            source=root/'firmware'
+            source.write_bytes(b'checked')
+            (root/'private').write_bytes(b'other')
+            with patch.object(build,'firmware',return_value=[('firmware',build.digest(source))]):
+                self.assertEqual(build.verify_firmware(root),{'firmware':source})
+                source.write_bytes(b'wrong')
+                with self.assertRaises(ValueError):
+                    build.verify_firmware(root)
+                source.unlink()
+                with self.assertRaises(ValueError):
+                    build.verify_firmware(root)
+
+    def test_guest_output(self):
+        from fedora.vm import success
+        for line in (b'XPERIA_CHECK_OK\r\n',b'[  123.0000] bash[311]: XPERIA_CHECK_OK\r\r\n'):
+            self.assertTrue(success('check', line))
+            self.assertFalse(success('provision', line))
+        self.assertFalse(success('check', b'XPERIA_CHECK_OK incomplete'))
+        self.assertFalse(success('check', b'NO_XPERIA_CHECK_OK'))

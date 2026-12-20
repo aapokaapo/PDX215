@@ -1,0 +1,595 @@
+diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_battmgr.c
+--- a/drivers/power/supply/qcom_battmgr.c
++++ b/drivers/power/supply/qcom_battmgr.c
+@@ -5,9 +5,10 @@
+  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+  */
+ #include <linux/auxiliary_bus.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+ #include <linux/nvmem-consumer.h>
++#include <linux/of.h>
+ #include <linux/of_device.h>
+ #include <linux/power_supply.h>
+ #include <linux/property.h>
+@@ -311,6 +312,31 @@
+ };
+ 
+ struct qcom_battmgr {
++	struct pmic_glink_client *fcc_client;
++	/* OEM GET and SET have distinct replies and independent timeout states. */
++	struct completion oem_get_done;
++	atomic_t oem_get_state;
++	u32 oem_get_value;
++	struct completion fcc_done;
++	atomic_t fcc_state;
++	struct delayed_work care_work;
++	u64 care_stamp, care_until, policy_stamp, sample_stamp;
++	int policy_soc;
++	int care_epoch, care_soc, care_online, care_heat, care_max, care_sent, care_rc;
++	u32 care_limit, care_max_raw;
++	u64 limits_expire;
++	bool care_verified, care_owned, stop_attempted;
++	bool fcc_used;
++	bool thermal_used;
++	atomic_t fcc_epoch;
++	struct mutex care_lock;
++	u32 fcc_cache;
++	struct completion limit_done;
++	atomic_t limit_pending;
++	bool limit_blocked;
++	u64 limit_next_ns;
++	u32 limit_value;
++	int limit_error;
+ 	struct device *dev;
+ 	struct pmic_glink_client *client;
+ 
+@@ -1528,6 +1554,22 @@
+ 	case BATTMGR_BAT_PROPERTY_GET:
+ 		property = le32_to_cpu(resp->intval.property);
+ 
++		/* IDs 10/11 are not exposed by the SM8350 power_supply map.
++		 * Never let a late diagnostic reply complete a normal request.
++		 */
++		if (battmgr->variant == QCOM_BATTMGR_SM8350 &&
++		    READ_ONCE(battmgr->fcc_client) &&
++		    (property == BATT_CHG_CTRL_LIM || property == BATT_CHG_CTRL_LIM_MAX)) {
++			if (payload_len == sizeof(resp->intval) &&
++			    le32_to_cpu(resp->hdr.type) == PMIC_GLINK_REQ_RESP &&
++			    atomic_cmpxchg(&battmgr->limit_pending, property, 0) == property) {
++				battmgr->limit_error = resp->intval.result ? -EREMOTEIO : 0;
++				battmgr->limit_value = le32_to_cpu(resp->intval.value);
++				complete(&battmgr->limit_done);
++			}
++			return;
++		}
++
+ 		if (battmgr->variant == QCOM_BATTMGR_TAOYAO &&
+ 		    property < ARRAY_SIZE(taoyao_to_canonical))
+ 			property = taoyao_to_canonical[property];
+@@ -1712,8 +1754,28 @@
+ 		break;
+ 	case BATTMGR_REQUEST_NOTIFICATION:
++		battmgr->error = 0;
++		break;
+ 	case BATTMGR_CHG_CTRL_LIMIT_EN:
++		/* No verified threshold protocol on Sagami. */
++		battmgr->error = of_machine_is_compatible("sony,pdx215-generic") ?
++			-EOPNOTSUPP : 0;
++		break;
+ 	case BATTMGR_USB_PROPERTY_SET:
+ 		battmgr->error = 0;
++		if (battmgr->variant != QCOM_BATTMGR_SM8350 ||
++		    !of_machine_is_compatible("sony,pdx215-generic"))
++			break;
++		if (payload_len != sizeof(resp->intval) ||
++		    le32_to_cpu(resp->intval.property) != USB_INPUT_CURR_LIMIT ||
++		    le32_to_cpu(resp->hdr.type) != PMIC_GLINK_REQ_RESP) {
++			battmgr->error = -EPROTO;
++			dev_warn_ratelimited(battmgr->dev, "invalid USB ICL reply (%zu bytes)\n",
++					     payload_len);
++		} else if (resp->intval.result) {
++			battmgr->error = -EREMOTEIO;
++			dev_warn_ratelimited(battmgr->dev, "USB ICL rejected: %u\n",
++					     le32_to_cpu(resp->intval.result));
++		}
+ 		break;
+ 	default:
+ 		dev_warn(battmgr->dev, "unknown message %#x\n", opcode);
+@@ -1793,6 +1855,458 @@
+ 
+ static char *qcom_battmgr_battery[] = { "battery" };
+ 
++/* Sony Sagami OEM GET returns a cached request, not measured current.
++ * No transaction ID exists. Allow one GET per property per driver lifetime.
++ */
++#define PDX_OWNER	32782
++#define PDX_SET		0x10001
++#define PDX_GET		0x10000
++#define PDX_FCC		4
++
++#define PDX_TEMP_LEVEL	32
++
++enum pdx_query_state { PDX_IDLE, PDX_BLOCKED = -1 };
++
++static bool pdx_decode_fcc(const void *data, size_t len, u32 id, u32 *value)
++{
++	__le32 words[21];
++
++	if (len != sizeof(words))
++		return false;
++	memcpy(words, data, sizeof(words));
++	if (le32_to_cpu(words[0]) != PDX_OWNER ||
++	    le32_to_cpu(words[1]) != PMIC_GLINK_REQ_RESP ||
++	    le32_to_cpu(words[2]) != PDX_GET ||
++	    le32_to_cpu(words[3]) != id ||
++	    le32_to_cpu(words[20]) != 1)
++		return false;
++	*value = le32_to_cpu(words[4]);
++	return true;
++}
++
++static void pdx_fcc_rx(const void *data, size_t len, void *priv)
++{
++	struct qcom_battmgr *b = priv;
++	int id;
++	u32 value;
++
++	if (len == 4 * sizeof(__le32)) {
++		__le32 ack[4];
++
++		memcpy(ack, data, sizeof(ack));
++		if (le32_to_cpu(ack[0]) == PDX_OWNER &&
++		    le32_to_cpu(ack[1]) == PMIC_GLINK_REQ_RESP &&
++		    le32_to_cpu(ack[2]) == PDX_SET &&
++		    atomic_cmpxchg(&b->fcc_state, PDX_SET, PDX_IDLE) == PDX_SET) {
++			b->fcc_cache = le32_to_cpu(ack[3]);
++			complete(&b->fcc_done);
++		}
++		return;
++	}
++	id = atomic_read(&b->oem_get_state);
++	if ((id == PDX_FCC || id == PDX_TEMP_LEVEL) &&
++	    pdx_decode_fcc(data, len, id, &value) &&
++	    atomic_cmpxchg(&b->oem_get_state, id, PDX_IDLE) == id) {
++		b->oem_get_value = value;
++		complete(&b->oem_get_done);
++	}
++}
++
++static void pdx_fcc_pdr(void *priv, int state)
++{
++	struct qcom_battmgr *b = priv;
++
++	atomic_inc(&b->fcc_epoch);
++}
++
++static ssize_t pdx_oem_read(struct qcom_battmgr *b, u32 id, bool *used, char *buf)
++{
++	__le32 req[] = { cpu_to_le32(PDX_OWNER), cpu_to_le32(PMIC_GLINK_REQ_RESP),
++			 cpu_to_le32(PDX_GET), cpu_to_le32(id), cpu_to_le32(1) };
++	int epoch, ret;
++
++	guard(mutex)(&b->lock);
++	if (!READ_ONCE(b->service_up) || b->client_gone)
++		return -ENOTCONN;
++	if (*used)
++		return -EALREADY;
++	if (atomic_read(&b->oem_get_state) != PDX_IDLE)
++		return -EIO;
++	*used = true;
++	epoch = atomic_read(&b->fcc_epoch);
++	reinit_completion(&b->oem_get_done);
++	atomic_set(&b->oem_get_state, id);
++	ret = pmic_glink_send(b->fcc_client, req, sizeof(req));
++	if (!ret && !wait_for_completion_timeout(&b->oem_get_done, msecs_to_jiffies(500)))
++		ret = -ETIMEDOUT;
++	if (!ret && (epoch != atomic_read(&b->fcc_epoch) || !READ_ONCE(b->service_up)))
++		ret = -ENOTCONN;
++	if (ret) {
++		/* Do not reuse the completion after a late or lost response. */
++		atomic_set(&b->oem_get_state, PDX_BLOCKED);
++		return ret;
++	}
++	if (id == PDX_TEMP_LEVEL && b->oem_get_value > 14)
++		return -ERANGE;
++
++	return sysfs_emit(buf, "%u\n", b->oem_get_value);
++}
++
++static ssize_t sony_thermal_level_show(struct device *dev,
++				      struct device_attribute *attr, char *buf)
++{
++	struct qcom_battmgr *b = dev_get_drvdata(dev);
++
++	return pdx_oem_read(b, PDX_TEMP_LEVEL, &b->thermal_used, buf);
++}
++
++static ssize_t sony_fcc_cache_show(struct device *dev,
++				   struct device_attribute *attr, char *buf)
++{
++	struct qcom_battmgr *b = dev_get_drvdata(dev);
++
++	return pdx_oem_read(b, PDX_FCC, &b->fcc_used, buf);
++}
++static DEVICE_ATTR_ADMIN_RO(sony_thermal_level);
++static DEVICE_ATTR_ADMIN_RO(sony_fcc_cache);
++
++static int pdx_limit_get(struct qcom_battmgr *b, u32 id, int epoch, u32 *raw)
++{
++	struct qcom_battmgr_property_request req = {
++		.hdr.owner = cpu_to_le32(PMIC_GLINK_OWNER_BATTMGR),
++		.hdr.type = cpu_to_le32(PMIC_GLINK_REQ_RESP),
++		.hdr.opcode = cpu_to_le32(BATTMGR_BAT_PROPERTY_GET),
++		.property = cpu_to_le32(id),
++	};
++	int ret;
++
++	lockdep_assert_held(&b->lock);
++	if (b->client_gone || !READ_ONCE(b->service_up) ||
++	    epoch != atomic_read(&b->fcc_epoch))
++		return -ENOTCONN;
++	reinit_completion(&b->limit_done);
++	atomic_set(&b->limit_pending, id);
++	ret = pmic_glink_send(b->client, &req, sizeof(req));
++	if (!ret && !wait_for_completion_timeout(&b->limit_done, HZ))
++		ret = -ETIMEDOUT;
++	atomic_set(&b->limit_pending, 0);
++	if (ret)
++		return ret;
++	if (epoch != atomic_read(&b->fcc_epoch) || !READ_ONCE(b->service_up))
++		return -ENOTCONN;
++	if (b->limit_error)
++		return b->limit_error;
++	*raw = b->limit_value;
++	return 0;
++}
++
++static ssize_t qcom_fcc_limits_show(struct device *dev,
++				    struct device_attribute *attr, char *buf)
++{
++	struct qcom_battmgr *b = dev_get_drvdata(dev);
++
++	/* Only the control worker may consume untagged limit replies. */
++	guard(mutex)(&b->care_lock);
++	if (!READ_ONCE(b->service_up) || b->care_epoch != atomic_read(&b->fcc_epoch))
++		return -ENOTCONN;
++	if (ktime_get_boottime_seconds() >= b->limits_expire)
++		return -ENODATA;
++
++	return sysfs_emit(buf, "max_raw=%u limit_raw=%u\n", b->care_max_raw, b->care_limit);
++}
++static DEVICE_ATTR_ADMIN_RO(qcom_fcc_limits);
++
++/* Diagnostic only. No FCC writes or claims about hardware state. */
++static int pdx_care_send(struct qcom_battmgr *b, int epoch, int ma)
++{
++	__le32 req[21] = {
++		cpu_to_le32(PDX_OWNER), cpu_to_le32(PMIC_GLINK_REQ_RESP),
++		cpu_to_le32(PDX_SET), cpu_to_le32(PDX_FCC),
++		cpu_to_le32(ma), [20] = cpu_to_le32(1),
++	};
++	int ret;
++
++	guard(mutex)(&b->lock);
++	if (!READ_ONCE(b->service_up) || b->client_gone ||
++	    atomic_read(&b->fcc_epoch) != epoch)
++		return -ENOTCONN;
++	/* In quarantine ignore every ACK, including any late resume ACK.
++	 * Only a single stop is allowed after a fresh limit readback.
++	 */
++	if (atomic_read(&b->fcc_state) == PDX_BLOCKED) {
++		if (ma || !b->care_owned || b->stop_attempted || !b->care_limit ||
++		    b->care_epoch != epoch || ktime_get_boottime_seconds() >= b->limits_expire)
++			return -EIO;
++		b->stop_attempted = true;
++		b->limits_expire = 0;
++		ret = pmic_glink_send(b->fcc_client, req, sizeof(req));
++		return ret ?: -EINPROGRESS;
++	}
++	if (atomic_read(&b->fcc_state) != PDX_IDLE || ma < 0 || ma > 3050)
++		return -EIO;
++	reinit_completion(&b->fcc_done);
++	atomic_set(&b->fcc_state, PDX_SET);
++	ret = pmic_glink_send(b->fcc_client, req, sizeof(req));
++	if (!ret && !wait_for_completion_timeout(&b->fcc_done, msecs_to_jiffies(500)))
++		ret = -ETIMEDOUT;
++	if (!ret && epoch != atomic_read(&b->fcc_epoch))
++		ret = -ENOTCONN;
++	if (ret) {
++		/* No transaction ID. A late ACK must never satisfy another SET. */
++		atomic_set(&b->fcc_state, PDX_BLOCKED);
++		return ret;
++	}
++	if (b->fcc_cache) {
++		dev_warn(b->dev, "FCC mA=%d OEM status=%#x\n", ma, b->fcc_cache);
++		return -EREMOTEIO;
++	}
++	return 0;
++}
++
++/* User space can request a pause, never a positive FCC. A stale
++ * controller cannot restart an already owned charging vote.
++ */
++static int pdx_care_target(u64 now, u64 until, int soc, int thermal,
++			   int maximum, bool healthy, bool owned)
++{
++	if (!owned && now >= until)
++		return -1;
++	if (now < until || soc < 0 || soc > 100 || !healthy || thermal <= 0 || maximum <= 0)
++		return 0;
++	return min(thermal, maximum);
++}
++
++static bool pdx_sample_valid(struct qcom_battmgr *b, u64 now)
++{
++	lockdep_assert_held(&b->care_lock);
++	return b->sample_stamp && now < b->sample_stamp + 20 &&
++	       b->care_epoch == atomic_read(&b->fcc_epoch) && READ_ONCE(b->service_up);
++}
++
++static ssize_t sony_charge_soc_show(struct device *dev, struct device_attribute *attr,
++				    char *buf)
++{
++	struct qcom_battmgr *b = dev_get_drvdata(dev);
++
++	guard(mutex)(&b->care_lock);
++	if (!pdx_sample_valid(b, ktime_get_boottime_seconds()))
++		return -ENODATA;
++	return sysfs_emit(buf, "%d\n", b->care_soc);
++}
++
++static ssize_t sony_charge_pause_s_show(struct device *dev, struct device_attribute *attr,
++					char *buf)
++{
++	struct qcom_battmgr *b = dev_get_drvdata(dev);
++	u64 now;
++
++	guard(mutex)(&b->care_lock);
++	now = ktime_get_boottime_seconds();
++	return sysfs_emit(buf, "%llu\n", b->care_until > now ? b->care_until - now : 0);
++}
++
++static ssize_t sony_charge_pause_s_store(struct device *dev, struct device_attribute *attr,
++					 const char *buf, size_t count)
++{
++	struct qcom_battmgr *b = dev_get_drvdata(dev);
++	unsigned int seconds;
++	u64 now;
++
++	if (kstrtouint(buf, 10, &seconds) || seconds > 3600)
++		return -EINVAL;
++	guard(mutex)(&b->care_lock);
++	now = ktime_get_boottime_seconds();
++	if (!pdx_sample_valid(b, now))
++		return -ENODATA;
++	b->care_until = seconds ? now + seconds : 0;
++	b->policy_stamp = now;
++	b->policy_soc = b->care_soc;
++	return count;
++}
++
++static int pdx_care_property(struct power_supply *psy, enum power_supply_property prop)
++{
++	union power_supply_propval v;
++
++	return power_supply_get_property(psy, prop, &v) ? -EIO : v.intval;
++}
++
++static int pdx_care_limits(struct qcom_battmgr *b, int epoch)
++{
++	u32 maximum, limit;
++	int ret;
++
++	guard(mutex)(&b->lock);
++	if (b->limit_blocked)
++		return -EIO;
++	if (ktime_get_boottime_ns() < b->limit_next_ns)
++		return -EAGAIN;
++	b->limit_blocked = true;
++	ret = pdx_limit_get(b, BATT_CHG_CTRL_LIM_MAX, epoch, &maximum);
++	if (!ret)
++		ret = pdx_limit_get(b, BATT_CHG_CTRL_LIM, epoch, &limit);
++	if (ret)
++		return ret;
++	b->limit_next_ns = ktime_get_boottime_ns() + 10ULL * NSEC_PER_SEC;
++	b->limit_blocked = false;
++	if (maximum < 50000 || maximum > 3050000 || limit > maximum)
++		return -ERANGE;
++	b->care_limit = limit;
++	b->care_max_raw = maximum;
++	b->limits_expire = ktime_get_boottime_seconds() + 20;
++	b->care_max = maximum / 1000;
++	return 0;
++}
++
++static int pdx_care_tick(struct qcom_battmgr *b)
++{
++	int epoch = atomic_read(&b->fcc_epoch);
++	int temp, health, target, ret, thermal;
++	u64 now = ktime_get_boottime_seconds();
++
++	lockdep_assert_held(&b->care_lock);
++	b->limits_expire = 0;
++	b->sample_stamp = 0;
++	if (epoch != b->care_epoch) {
++		b->policy_stamp = 0;
++		b->care_epoch = epoch;
++		b->care_sent = -1;
++		b->care_max = 0;
++		b->care_verified = false;
++	}
++	if (!READ_ONCE(b->service_up))
++		return -ENOTCONN;
++	b->care_online = pdx_care_property(b->usb_psy, POWER_SUPPLY_PROP_ONLINE);
++	if (b->care_online != 1) {
++		b->policy_stamp = 0;
++		b->care_verified = false;
++		b->care_sent = -1;
++		return b->care_online == 0 ? 0 : -EIO;
++	}
++	b->care_soc = pdx_care_property(b->bat_psy, POWER_SUPPLY_PROP_CAPACITY);
++	if (b->care_soc >= 0 && b->care_soc <= 100)
++		b->sample_stamp = now;
++	else if (!b->care_owned)
++		return -EIO;
++	if (!b->care_owned && (now >= b->care_until || !b->policy_stamp ||
++			       now >= b->policy_stamp + 20))
++		return 0;
++	temp = pdx_care_property(b->bat_psy, POWER_SUPPLY_PROP_TEMP);
++	health = pdx_care_property(b->bat_psy, POWER_SUPPLY_PROP_HEALTH);
++	if (pdx_care_property(b->usb_psy, POWER_SUPPLY_PROP_ONLINE) != 1 ||
++	    epoch != atomic_read(&b->fcc_epoch))
++		return -EAGAIN;
++	thermal = b->care_stamp && now < b->care_stamp + 20 ? b->care_heat : 0;
++	if (!b->policy_stamp || now >= b->policy_stamp + 20 || b->care_soc > b->policy_soc)
++		thermal = 0;
++	ret = pdx_care_limits(b, epoch);
++	if (!b->care_owned && (ret || !thermal))
++		return ret ?: -ENODATA;
++	target = pdx_care_target(now, b->care_until, b->care_soc, thermal,
++				 b->care_max, temp >= 100 && temp <= 380 &&
++				 health == POWER_SUPPLY_HEALTH_GOOD, b->care_owned);
++	if (atomic_read(&b->fcc_state) == PDX_BLOCKED) {
++		b->care_verified = false;
++		if (ret)
++			return ret;
++		if (target >= 0 && b->care_limit > target * 1000 && !b->stop_attempted)
++			return pdx_care_send(b, epoch, 0);
++		/* Even a measured zero cannot identify the OEM voter. */
++		return -EIO;
++	}
++	if (target < 0)
++		return 0;
++	b->care_verified = false;
++	if (target == b->care_sent) {
++		if (ret)
++			return ret;
++		/* A lower nonzero result can reflect another active voter. */
++		if (target ? b->care_limit && b->care_limit <= target * 1000 :
++			     !b->care_limit) {
++			b->care_verified = true;
++			return 0;
++		}
++		if (target && !b->care_limit)
++			return -EAGAIN;
++	}
++	if (target && ret && (b->care_sent < 0 || target > b->care_sent))
++		return ret;
++	/* A pre-SET sample cannot describe the result of this request. */
++	b->limits_expire = 0;
++	b->care_owned = true;
++	b->care_sent = -1;
++	ret = pdx_care_send(b, epoch, target);
++	if (!ret)
++		b->care_sent = target;
++	dev_info(b->dev, "Battery Care soc=%d target_mA=%d rc=%d\n",
++		 b->care_soc, target, ret);
++	return ret;
++}
++
++static void pdx_care_work(struct work_struct *work)
++{
++	struct qcom_battmgr *b = container_of(to_delayed_work(work), struct qcom_battmgr,
++					     care_work);
++
++	guard(mutex)(&b->care_lock);
++	b->care_rc = pdx_care_tick(b);
++	if (b->care_rc)
++		b->care_verified = false;
++	schedule_delayed_work(&b->care_work, 11 * HZ);
++}
++
++static void pdx_care_stop(void *data)
++{
++	struct qcom_battmgr *b = data;
++
++	cancel_delayed_work_sync(&b->care_work);
++}
++
++static ssize_t sony_charge_care_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct qcom_battmgr *b = dev_get_drvdata(dev);
++	u64 now;
++	int len;
++
++	guard(mutex)(&b->care_lock);
++	now = ktime_get_boottime_seconds();
++	len = sysfs_emit_at(buf, 0, "enabled=1 online=%d soc=%d pause=%d ",
++			    b->care_online, b->care_soc, b->care_until > now);
++	len += sysfs_emit_at(buf, len, "lease_s=%llu thermal_mA=%d fresh=%d ",
++			     b->care_until > now ? b->care_until - now : 0,
++			     b->care_heat, !!b->care_stamp && now < b->care_stamp + 20);
++	return len + sysfs_emit_at(buf, len, "sent_mA=%d limit_uA=%u verified=%d rc=%d\n",
++				   b->care_sent, b->care_limit, b->care_verified, b->care_rc);
++}
++
++static ssize_t sony_charge_care_store(struct device *dev, struct device_attribute *attr,
++				     const char *buf, size_t count)
++{
++	struct qcom_battmgr *b = dev_get_drvdata(dev);
++	unsigned int ma;
++
++	if (strncmp(buf, "thermal ", 8) || kstrtouint(buf + 8, 10, &ma) || ma > 4450)
++		return -EINVAL;
++	guard(mutex)(&b->care_lock);
++	b->care_heat = ma;
++	b->care_stamp = ktime_get_boottime_seconds();
++	return count;
++}
++static DEVICE_ATTR_ADMIN_RW(sony_charge_care);
++static DEVICE_ATTR_ADMIN_RO(sony_charge_soc);
++static DEVICE_ATTR_ADMIN_RW(sony_charge_pause_s);
++
++static struct attribute *pdx_attrs[] = {
++	&dev_attr_sony_charge_care.attr,
++	&dev_attr_sony_charge_soc.attr,
++	&dev_attr_sony_charge_pause_s.attr,
++	&dev_attr_qcom_fcc_limits.attr,
++	&dev_attr_sony_fcc_cache.attr,
++	&dev_attr_sony_thermal_level.attr,
++	NULL,
++};
++static const struct attribute_group pdx_group = { .attrs = pdx_attrs };
++
+ static int qcom_battmgr_probe(struct auxiliary_device *adev,
+ 			      const struct auxiliary_device_id *id)
+ {
+@@ -1900,6 +2414,37 @@
+ 		return ret;
+ 
+ 	pmic_glink_client_register(battmgr->client);
++	if (battmgr->variant == QCOM_BATTMGR_SM8350 &&
++	    of_machine_is_compatible("sony,pdx215-generic")) {
++		struct pmic_glink_client *oem;
++
++		oem = devm_pmic_glink_client_alloc(dev, PDX_OWNER, pdx_fcc_rx,
++						  pdx_fcc_pdr, battmgr);
++		if (IS_ERR(oem)) {
++			dev_warn(dev, "FCC monitor unavailable: %ld\n", PTR_ERR(oem));
++			return 0;
++		}
++		init_completion(&battmgr->oem_get_done);
++		init_completion(&battmgr->fcc_done);
++		init_completion(&battmgr->limit_done);
++		WRITE_ONCE(battmgr->fcc_client, oem);
++		pmic_glink_client_register(oem);
++		dev_set_drvdata(dev, battmgr);
++		mutex_init(&battmgr->care_lock);
++		ret = devm_device_add_group(dev, &pdx_group);
++		if (ret)
++			dev_warn(dev, "FCC sysfs unavailable: %d\n", ret);
++		else {
++			battmgr->care_sent = -1;
++			battmgr->care_soc = -1;
++			battmgr->care_online = -1;
++			INIT_DELAYED_WORK(&battmgr->care_work, pdx_care_work);
++			ret = devm_add_action_or_reset(dev, pdx_care_stop, battmgr);
++			if (ret)
++				return ret;
++			schedule_delayed_work(&battmgr->care_work, 12 * HZ);
++		}
++	}
+ 
+ 	return 0;
+ }

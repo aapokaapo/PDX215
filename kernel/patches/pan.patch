@@ -1,0 +1,92 @@
+diff --git a/drivers/soc/qcom/pmic_glink_altmode.c b/drivers/soc/qcom/pmic_glink_altmode.c
+--- a/drivers/soc/qcom/pmic_glink_altmode.c
++++ b/drivers/soc/qcom/pmic_glink_altmode.c
+@@ -143,6 +143,9 @@
+ 	struct pmic_glink_client *client;
+ 
+ 	struct work_struct enable_work;
++	struct delayed_work pdx_pan;
++	bool pdx215;
++	bool pdx_up;
+ 
+ 	struct pmic_glink_altmode_port ports[PMIC_GLINK_MAX_PORTS];
+ };
+@@ -511,6 +514,36 @@
+ 	queue_work(system_freezable_wq, &alt_port->work);
+ }
+ 
++/*
++ * Sagami 61.2 sends a 20-byte PAN payload, followed by a reserved word.
++ * Only port_idx is needed for Sony's unhandled-client acknowledgement.
++ * Do not interpret extended data as an upstream mux configuration.
++ */
++static bool pdx215_pan_match(const void *data, size_t len)
++{
++	const struct pmic_glink_hdr *hdr = data;
++
++	if (len != sizeof(*hdr) + 20 + sizeof(__le32))
++		return false;
++	return le32_to_cpu(hdr->owner) == PMIC_GLINK_OWNER_USBC_PAN &&
++	       le32_to_cpu(hdr->type) == PMIC_GLINK_NOTIFY &&
++	       le32_to_cpu(hdr->opcode) == (((u32)USB_TYPEC_DP_SID << 16) | USBC_NOTIFY_IND) &&
++	       ((const u8 *)data)[sizeof(*hdr)] == 0;
++}
++
++static void pdx215_pan_worker(struct work_struct *work)
++{
++	struct pmic_glink_altmode *altmode =
++		container_of(to_delayed_work(work), struct pmic_glink_altmode, pdx_pan);
++	int ret;
++
++	if (!READ_ONCE(altmode->pdx_up))
++		return;
++	ret = pmic_glink_altmode_request(altmode, ALTMODE_PAN_ACK, 0);
++	if (ret)
++		dev_warn_ratelimited(altmode->dev, "PAN ack failed: %d\n", ret);
++}
++
+ static void pmic_glink_altmode_callback(const void *data, size_t len, void *priv)
+ {
+ 	struct pmic_glink_altmode *altmode = priv;
+@@ -526,6 +559,11 @@
+ 		complete(&altmode->pan_ack);
+ 		break;
+ 	case USBC_NOTIFY_IND:
++		if (altmode->pdx215 && pdx215_pan_match(data, len)) {
++			if (READ_ONCE(altmode->pdx_up))
++				schedule_delayed_work(&altmode->pdx_pan, msecs_to_jiffies(20));
++			break;
++		}
+ 		pmic_glink_altmode_sc8280xp_notify(altmode, svid, data, len);
+ 		break;
+ 	case USBC_SC8180X_NOTIFY_IND:
+@@ -555,6 +593,7 @@
+ 	struct pmic_glink_altmode_port *alt_port;
+ 	unsigned int port;
+ 
++	disable_delayed_work_sync(&altmode->pdx_pan);
+ 	disable_work_sync(&altmode->enable_work);
+ 
+ 	for (port = 0; port < ARRAY_SIZE(altmode->ports); port++) {
+@@ -586,6 +625,12 @@
+ static void pmic_glink_altmode_pdr_notify(void *priv, int state)
+ {
+ 	struct pmic_glink_altmode *altmode = priv;
++
++	if (altmode->pdx215) {
++		WRITE_ONCE(altmode->pdx_up, state == SERVREG_SERVICE_STATE_UP);
++		if (state != SERVREG_SERVICE_STATE_UP)
++			cancel_delayed_work(&altmode->pdx_pan);
++	}
+ 
+ 	if (state == SERVREG_SERVICE_STATE_UP)
+ 		schedule_work(&altmode->enable_work);
+@@ -619,6 +664,8 @@
+ 	else
+ 		altmode->owner_id = PMIC_GLINK_OWNER_USBC_PAN;
+ 
++	altmode->pdx215 = of_machine_is_compatible("sony,pdx215-generic");
++	INIT_DELAYED_WORK(&altmode->pdx_pan, pdx215_pan_worker);
+ 	INIT_WORK(&altmode->enable_work, pmic_glink_altmode_enable_worker);
+ 	init_completion(&altmode->pan_ack);
+ 	mutex_init(&altmode->lock);

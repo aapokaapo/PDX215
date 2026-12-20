@@ -1,0 +1,4 @@
+# Preserve exact hashes and unified diff context prefixes across checkouts.
+*.patch -text -whitespace
+*.diff -text -whitespace
+*.png binary

@@ -1,0 +1,14 @@
+[Unit]
+Description=Xperia hardware keys and brightness
+ConditionPathExists=/sys/firmware/devicetree/base/soc@0/usb@a600000
+Requires=pdx-poweroff.path
+After=pdx-poweroff.path
+
+[Service]
+Type=exec
+EnvironmentFile=-/etc/pdx-idle.conf
+ExecStart=/usr/bin/pdx-keys
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
