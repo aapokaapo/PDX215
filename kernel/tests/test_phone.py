@@ -18,6 +18,14 @@ class Android(unittest.TestCase):
         self.root = Path(tmp.name)
         self.device = self.root / "android"
 
+    def test_duplicate_firmware(self):
+        manifest = self.root / "firmware.sha256"
+        with patch.object(phone, "HERE", self.root):
+            for other in ("0", "1"):
+                manifest.write_text("0"*64+"  test.bin\n"+other*64+"  test.bin\n")
+                with self.assertRaisesRegex(ValueError, "Duplicate firmware path"):
+                    next(phone.firmware())
+
     @patch.object(subprocess, "check_output")
     def test_select_authorized_device(self, read):
         for devices in (

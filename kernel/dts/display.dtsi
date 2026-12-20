@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// For graph validation only. Keep both hosts and the panel disabled.
+// Both DSI hosts start disabled in sm8350.dtsi. The display module enables them.
 
 &mdss_dsi0 {
-	status = "disabled";
 	qcom,dual-dsi-mode;
 	qcom,sync-dual-dsi;
 	qcom,master-dsi;
@@ -32,7 +31,6 @@
 };
 
 &mdss_dsi1 {
-	status = "disabled";
 	qcom,dual-dsi-mode;
 	qcom,sync-dual-dsi;
 };

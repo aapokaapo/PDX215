@@ -1,5 +1,8 @@
 # ARM64 kernel
 
+The reviewed ARM64 configuration selects Qualcomm and keeps the devices needed for the QEMU virt guest. The build rejects duplicate configuration keys, checks the initial state of both DSI hosts and verifies the inherited Sagami device states. Use the same [configuration check](check-config.sh) for diagnostic builds.
+
+
 For a sparse checkout, select this directory with `git sparse-checkout set kernel`. The top-level Makefile is included. From the repository root run `make` for the kernel and DTB or `make modules` for the matching signed display, regulator and haptic modules. A kernel build alone needs neither a phone nor Fedora userspace.
 
 On a Fedora workstation install these packages once.

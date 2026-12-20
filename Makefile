@@ -29,6 +29,7 @@ test: check
 	python3 -B -m unittest charge.tests.test_policy charge.tests.test_setting tests.test_build
 
 test-dashboard:
+	python3 -B fedora/tests/test-settings.py
 	python3 -B fedora/tests/test-language.py
 	python3 -B fedora/tests/test-charge.py
 	python3 -B fedora/tests/test-dashboard.py

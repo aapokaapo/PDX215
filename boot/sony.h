@@ -119,11 +119,3 @@ static void thermal032(void)
              temp,level,icl032[level],fcc032[level]);
     thermal_log(line);
 }
-
-static void delay032(void)
-{
-    for (int i=0;i<5;i++) {
-        sleep(1);
-        if (i<4) thermal032();
-    }
-}

@@ -233,8 +233,15 @@ int main(int argc,char **argv)
     if (argc==2 && !strcmp(argv[1],"toggle")) return screen();
     if (argc==2 && !strcmp(argv[1],"vibrate")) return vibration_test();
     if (argc!=1) return 2;
-    struct idle_timer timer={.interval=idle_interval(getenv("PDX_IDLE_SECONDS"))};
+    struct idle_timer timer={0};
+#ifdef PDX_SYSTEMD
+    long lead;
+    fedora_idle_defaults(getenv("PDX_IDLE_SECONDS"),getenv("PDX_DIM_SECONDS"),
+                         &timer.interval,&lead);
+#else
+    timer.interval=idle_interval(getenv("PDX_IDLE_SECONDS"));
     if (timer.interval<0) note("PDX invalid idle timeout, automatic blanking disabled");
+#endif
     int count=timer.interval>0 || TOUCH_FDS ? 3+EXTRA_INPUTS : 3;
     struct pollfd fds[3+EXTRA_INPUTS+TOUCH_FDS];
     int nfds=count;
@@ -242,8 +249,6 @@ int main(int argc,char **argv)
     struct press p={0};
     long scan=0,check=0;
 #ifdef PDX_SYSTEMD
-    long lead=idle_interval(getenv("PDX_DIM_SECONDS"));
-    if (lead<0) lead=0;
     const struct idle_settings defaults={timer.interval,lead,20};
     long settings_check=0;
     int grabbed=0;

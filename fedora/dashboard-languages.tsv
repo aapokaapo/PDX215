@@ -33,7 +33,6 @@ Akun teho ja USB-tulo	Battery power and USB input	Batería y entrada USB	Batteri
 Laitteen lämpötila-anturit	Device temperatures	Temperaturas del equipo	Températures de l’appareil	Gerätetemperaturen	Temperaturas do aparelho	Температуры устройства	设备温度	डिवाइस का तापमान	حرارة الجهاز
 Liike, kompassi, läheisyys ja valo	Motion, compass, proximity and light	Movimiento, brújula, distancia y luz	Mouvement, boussole, proximité et lumière	Bewegung, Kompass, Nähe und Licht	Movimento, bússola, proximidade e luz	Движение, компас, близость и свет	运动、指南针、距离和光线	गति, कंपास, निकटता और प्रकाश	الحركة والبوصلة والقرب والضوء
 Himmennys ja sammutus	Dimming and screen timeout	Brillo y apagado	Veille et luminosité	Dimmen und Abschalten	Brilho e tempo de tela	Затемнение и тайм-аут	调暗和熄屏	चमक और स्क्रीन टाइमआउट	التعتيم ومهلة الشاشة
-Muutokset tallentuvat automaattisesti.	Changes are saved automatically.	Los cambios se guardan automáticamente.	Enregistrement automatique.	Änderungen werden automatisch gespeichert.	Alterações salvas automaticamente.	Изменения сохраняются автоматически.	更改将自动保存。	बदलाव अपने आप सहेजे जाते हैं।	تُحفظ التغييرات تلقائيًا.
 Akku	Battery	Batería	Batterie	Akku	Bateria	Батарея	电池	बैटरी	البطارية
 Suoritin	CPU	CPU	CPU	CPU	CPU	ЦП	处理器	सीपीयू	المعالج
 Muisti	Memory	Memoria	Mémoire	Speicher	Memória	Память	内存	मेमोरी	الذاكرة
@@ -130,7 +129,6 @@ Palvelu katkeaa hetkeksi.	Service will stop briefly.	El servicio se detendrá un
 Myös siitä riippuvat palvelut voivat pysähtyä.	Dependent services may also stop.	También pueden parar otros servicios.	Les services liés peuvent aussi s’arrêter.	Andere Dienste können ebenfalls anhalten.	Serviços dependentes também podem parar.	Связанные службы тоже могут остановиться.	依赖此服务的其他服务也可能停止。	संबंधित सेवाएँ भी रुक सकती हैं।	قد تتوقف الخدمات التابعة أيضًا.
 Käynnistä uudelleen	Restart	Reiniciar	Redémarrer	Neu starten	Reiniciar	Перезапуск	重启	फिर शुरू करें	إعادة التشغيل
 Käynnistys epäonnistui	Restart failed	Error al reiniciar	Échec du redémarrage	Neustart fehlgeschlagen	Erro ao reiniciar	Ошибка перезапуска	重启失败	पुनः आरंभ विफल	فشلت إعادة التشغيل
-Kontti vaihtui, yritä uudelleen	Container changed. Try again.	El contenedor cambió. Reintenta.	Conteneur modifié. Réessayez.	Container geändert. Erneut versuchen.	Contêiner alterado. Tente novamente.	Контейнер изменился. Повторите.	容器已更改，请重试。	कंटेनर बदला। फिर प्रयास करें।	تغيرت الحاوية. أعد المحاولة.
 Käynnistetty uudelleen	Restarted	Reiniciado	Redémarré	Neu gestartet	Reiniciado	Перезапущен	已重启	फिर से शुरू हुआ	أعيد التشغيل
 Aikakatkaisu, tarkista tila	Timed out. Check status.	Tiempo agotado. Comprueba el estado.	Délai dépassé. Vérifiez l’état.	Zeitüberschreitung. Status prüfen.	Tempo esgotado. Verifique o estado.	Время истекло. Проверьте статус.	已超时，请检查状态。	समय समाप्त। स्थिति जाँचें।	انتهت المهلة. تحقق من الحالة.
 Kontti ei ole enää saatavilla	Container unavailable	Contenedor no disponible	Conteneur indisponible	Container nicht verfügbar	Contêiner indisponível	Контейнер недоступен	容器不可用	कंटेनर उपलब्ध नहीं	الحاوية غير متاحة

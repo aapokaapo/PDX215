@@ -2,7 +2,6 @@
 """Check resolved connector graph, including both ends of each physical link."""
 import subprocess
 from pathlib import Path
-import re
 
 dt = Path('out/standalone/pdx215.dtb')
 def get(node,key):

@@ -12,6 +12,10 @@ The local display starts the dashboard automatically under the separate unprivil
 
 Swipe between pages. Settings defaults to English and provides language, orientation, sensor groups, brightness, dimming and screen timeout controls. The Podman page reflects the local user's workloads.
 
+## Screen timeout
+
+The dashboard and hardware key service both read `/etc/pdx-idle.conf` through systemd. The defaults are 300 seconds before blanking and 30 seconds of dimming. Set either value to zero to disable that behavior. A nonzero blanking timeout must be at least ten seconds. Dimming starts no earlier than halfway through the timeout. A saved dashboard preference overrides these defaults.
+
 ## Battery charge limit
 
 Open **Settings → Charge limit** on the touchscreen. The default is 80%. Choose 50–100% in five-point steps. Raising the target above 80% requires confirmation because prolonged high charge can shorten battery life. Cancel leaves the previous setting intact.

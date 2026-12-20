@@ -16,6 +16,29 @@ static long idle_interval(const char *s)
     return seconds*1000;
 }
 
+#ifdef PDX_SYSTEMD
+/* Both Fedora services consume the same systemd EnvironmentFile.
+ * Zero explicitly disables the feature. A missing value uses the default. */
+static inline long fedora_seconds(const char *text, long fallback)
+{
+    if (!text || !*text) return fallback;
+    for (int i=0; text[i]; i++) if (i>=5) return fallback;
+    long ms=idle_interval(text);
+    return ms<0 ? fallback : ms/1000;
+}
+
+static inline void fedora_idle_defaults(const char *timeout, const char *dim,
+                                        long *interval, long *lead)
+{
+    long seconds=fedora_seconds(timeout,300);
+    long before=fedora_seconds(dim,30);
+    if (seconds && seconds<10) seconds=300;
+    if (before>seconds/2) before=seconds/2;
+    *interval=seconds*1000;
+    *lead=before*1000;
+}
+#endif
+
 /* Re-arm on input, a missing wake key, or any unconfirmed display state.
  * A failed attempt must not cause a tight blank/wake retry loop. */
 static int idle_due(struct idle_timer *t, long now, int activity, int ready)

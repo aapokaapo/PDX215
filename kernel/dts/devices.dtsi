@@ -1,14 +1,6 @@
-/* Sagami supplies the firmware name and memory reservation. */
-&cdsp { status = "okay"; };
-/* Keep SLPI firmware out of initramfs. Fedora supplies it for a manual trial. */
-&slpi { status = "okay"; };
-
+/* Sagami already enables CDSP, SLPI, MPSS and IPA. */
 /* GENI I2C4 needs GPI DMA for the touch controller. */
 &gpi_dma0 { status = "okay"; };
-
-/* The upstream SM8350 PAS driver leaves MPSS offline until Fedora starts it. */
-&mpss { status = "okay"; };
-&ipa { status = "okay"; };
 
 /* Dedicated MPSS heap, dynamically placed below the Sagami firmware limit.
  * Keep it outside both the linear mapping and shared DMA allocators.

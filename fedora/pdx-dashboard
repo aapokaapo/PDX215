@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import select
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -27,11 +28,13 @@ portrait = False
 angle = 90
 orientation_file = Path.home()/'.local/state/pdx-dashboard/orientation'
 idle_runtime = Path('/run/pdx-dashboard/idle')
-idle_defaults = (300,30,20)
+idle_fallback = (300,30,20)
+idle_defaults = idle_fallback
 idle_settings = idle_defaults
 dim_menu = False
 limit_file = Path('/var/lib/pdx-charge/limit')
-charge_limit = 80
+default_charge_limit = 80
+charge_limit = default_charge_limit
 limit_pending = None
 limit_confirm = False
 idle_choices = (
@@ -395,10 +398,39 @@ def orient(degrees):
     offset,transition = 0,None
 
 
+def load_charge_limit():
+    # Match fedora/charge.h byte for byte, including the optional final LF.
+    try:
+        fd = os.open(limit_file,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_NOCTTY)
+        try:
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                raw = os.read(fd,5)
+                if re.fullmatch(rb'(?:[5-9][05]|100)\n?',raw):
+                    return int(raw)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+    return default_charge_limit
+
+
+def system_idle_defaults(env):
+    def seconds(key,default):
+        text = env.get(key,'')
+        if re.fullmatch(r'[0-9]{1,5}',text) and int(text)<=86400:
+            return int(text)
+        return default
+
+    timeout = seconds('PDX_IDLE_SECONDS',idle_fallback[0])
+    lead = seconds('PDX_DIM_SECONDS',idle_fallback[1])
+    if 0 < timeout < 10:
+        timeout = idle_fallback[0]
+    return timeout,min(lead,timeout//2),idle_fallback[2]
+
+
 def load_settings():
     global charge_limit
-    value = read(limit_file)
-    charge_limit = int(value) if re.fullmatch(r'[5-9][05]|100',value) else 80
+    charge_limit = load_charge_limit()
     global visible_groups,idle_settings,idle_defaults,language
     code = read(orientation_file.with_name('language'))
     language = code if code in languages else 'en'
@@ -412,12 +444,7 @@ def load_settings():
     visible_groups = (set(groups) if isinstance(groups,list) and
                       all(isinstance(k,str) and k in group_titles for k in groups)
                       else set(group_titles))
-    config = dict(re.findall(r'^PDX_(IDLE|DIM)_SECONDS=([0-9]{1,5})$',
-                             read('/etc/pdx-idle.conf'),re.M))
-    timeout = int(config.get('IDLE',300))
-    lead = int(config.get('DIM',30))
-    if timeout==0 or 10<=timeout<=86400:
-        idle_defaults = timeout,min(lead,timeout//2),20
+    idle_defaults = system_idle_defaults(os.environ)
     idle_settings = idle_defaults
     try:
         timeout,lead,percent = map(int,read(orientation_file.with_name('idle')).split())
@@ -1769,7 +1796,7 @@ def limit_tap(px,py):
     if 20<=px<141 and 88<=py<147:
         limit_pending = None
     elif W-190<=px<W-20 and 88<=py<147:
-        limit_pending,limit_confirm = 80,False
+        limit_pending,limit_confirm = default_charge_limit,False
     elif 166<=py<247:
         for delta,center in ((-5,W/2-163),(5,W/2+163)):
             if abs(px-center)<=52:
@@ -2905,7 +2932,7 @@ def display(fd,screen):
     stream = None
     tick = time.monotonic()
     opened = time.monotonic_ns()
-    touch = None
+    touch = finger = None
     due = 0
     dirty = True
     while True:
@@ -2952,7 +2979,7 @@ def display(fd,screen):
                 transition = animation = requested_level = None
                 drag.cancel()
                 drag.neighbours.clear()
-                if touch:
+                if finger is not None:
                     finger = Finger(finger.xmax,finger.ymax,drag)
                 if log_target:
                     select_container(None)
@@ -3063,7 +3090,7 @@ def display(fd,screen):
                         animation = None
             except OSError:
                 touch.close()
-                touch = None
+                touch = finger = None
                 drag.cancel()
                 dirty = True
         now = time.monotonic()

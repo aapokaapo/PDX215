@@ -24,6 +24,7 @@ def digest(data):
 
 
 def firmware():
+    entries = {}
     for line in (HERE / "firmware.sha256").read_text().splitlines():
         sha, path = line.split()
         if not re.fullmatch(r"[a-f0-9]{64}", sha) or not re.fullmatch(
@@ -31,7 +32,10 @@ def firmware():
             path,
         ):
             raise ValueError("Invalid firmware manifest")
-        yield path, sha
+        if path in entries:
+            raise ValueError(f"Duplicate firmware path: {path}")
+        entries[path] = sha
+    yield from entries.items()
 
 
 def run(cmd, command):
