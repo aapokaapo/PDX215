@@ -1,10 +1,21 @@
 """Render language controls without opening the framebuffer or contacting services."""
+import hashlib
+import os
 import runpy
+from unittest.mock import patch
 import tempfile
 from pathlib import Path
 
 app = runpy.run_path(str(Path(__file__).resolve().parents[1]/'pdx-dashboard'))
 g = app['render'].__globals__
+assert g['software']['kernel']==os.uname().release
+assert g['software']['build']==os.uname().version
+assert g['software']['revision']==hashlib.sha256(Path(g['__file__']).read_bytes()).hexdigest()[:12]
+with patch('platform.freedesktop_os_release', side_effect=OSError):
+    assert g['software_info']()['distro']=='Linux'
+with patch('platform.freedesktop_os_release', return_value={'ID':'fedora','VERSION_ID':'99'}):
+    assert g['software_info']()['short']=='Fedora 99'
+
 with tempfile.TemporaryDirectory() as folder:
     state = Path(folder)/'language'
     g.update(orientation_file=state.with_name('orientation'),page=5)
@@ -26,6 +37,18 @@ with tempfile.TemporaryDirectory() as folder:
             assert g['language']==code and not g['language_menu']
             assert state.read_text().strip()==code
             g['render']()
+            x,y,w,h = g['info_button']()
+            assert 0<=x<x+w<=g['W'] and 150<=y<y+h<=g['bottom']
+            for _,a,b,c,d in g['settings_controls']():
+                assert b+d<=y or y+h<=b or a+c<=x or x+w<=a
+            g['settings_tap'](x+w/2,y+h/2)
+            assert g['info_menu'] and g['tr']('Järjestelmätiedot')
+            g['render']()
+            g['settings_tap'](60,120)
+            assert not g['info_menu']
+            g['settings_tap'](x+w/2,y+h/2)
+            g['navigate'](5)
+            assert not g['info_menu']
             g['dim_menu']=True
             g['render']()
             g['dim_menu']=False

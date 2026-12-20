@@ -45,8 +45,8 @@ These results come from a development handset. A fresh Fedora installation needs
 
 ## Dashboard
 
-Tap the CPU card to inspect each core. Swipe to Network to compare traffic and link speed, or open Settings to adjust the display and charging.
+Tap the CPU card to inspect each core. Swipe to Network to compare traffic and link speed, or open Settings to adjust the display and charging. Tap the version row in Settings for [system information](fedora/README.md#settings).
 
 | Processor details | Network interfaces | Settings |
 | --- | --- | --- |
-| ![Per-core load and clock speeds](docs/images/processor.png) | ![Ethernet and Wi-Fi with example addresses](docs/images/network.png) | ![Orientation, sensor groups, dimming and charge limit](docs/images/settings.png) |
+| ![Per-core load and clock speeds](docs/images/processor.png) | ![Ethernet and Wi-Fi with example addresses](docs/images/network.png) | ![Orientation, sensor groups, software versions, dimming and charge limit](docs/images/settings.png) |

@@ -1,5 +1,7 @@
 #!/usr/bin/python3
 import fcntl
+import hashlib
+import platform
 import signal
 import threading
 import struct
@@ -237,6 +239,7 @@ def read_catalog():
 languages, catalog = read_catalog()
 language = 'en'
 language_menu = False
+info_menu = False
 font_context = PangoCairo.FontMap.get_default().create_context()
 
 
@@ -1776,13 +1779,94 @@ def draw_page(page,scroll,surface):
     return s
 
 
+def software_info():
+    # Capture the running program once. Never hash files or spawn commands
+    # while drawing frames or swiping between pages.
+    kernel = os.uname()
+    try:
+        distro = platform.freedesktop_os_release()
+    except (OSError,ValueError):
+        distro = {}
+    try:
+        revision = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:12]
+    except OSError:
+        revision = '–'
+    name = distro.get('NAME','Linux')
+    version = distro.get('VERSION_ID','')
+    title = distro.get('PRETTY_NAME') or (name+' '+version).strip()
+    short = 'Fedora' if distro.get('ID')=='fedora' else name
+    return dict(kernel=kernel.release,build=kernel.version,arch=kernel.machine,
+                distro=title,short=(short+' '+version).strip(),revision=revision,
+                python=platform.python_version())
+
+
+software = software_info()
+
+
+def info_button():
+    return (40,914,466,88) if portrait else (36,453,1204,52)
+
+
+def draw_info_button():
+    x,y,w,h = info_button()
+    box(x,y,w,h,'284257',14)
+    kernel = 'Linux '+software['kernel'].split('-next-')[0].split('-pdx')[0]
+    build = software['build'].split()
+    if build and build[0].startswith('#'):
+        kernel += '  '+build[0]
+    if portrait:
+        label(x+18,y+34,software['short']+'   ·   '+kernel,20,white,True,w-65,raw=True)
+        label(x+18,y+66,'Dashboard   '+software['revision'],19,mint,True,w-65,raw=True)
+    else:
+        label(x+22,y+34,software['short'],21,white,True,230,raw=True)
+        for pos in (260,721):
+            box(x+pos,y+11,1,h-22,'456071',0)
+        label(x+290,y+34,kernel,21,white,True,401,raw=True)
+        label(x+751,y+34,'Dashboard   '+software['revision'],20,mint,True,383,raw=True)
+    label(x+w-36,y+h/2+9,'›',28,mint,True)
+
+
+def draw_info():
+    box(20,88,121,59,'284257',14)
+    centered(80,126,'‹  Takaisin',19,mint,108)
+    label(162,130,'Järjestelmätiedot',28,white,True,W-182)
+    rows = (('Fedora' if software['short'].startswith('Fedora') else 'OS',
+             software['distro'],software['arch']),
+            ('Linux',software['kernel'],software['build']),
+            ('Dashboard','SHA-256   '+software['revision']+('…' if software['revision']!='–' else ''),
+             'Python '+software['python']+'   ·   '+languages[language]))
+    for i,(name,primary,detail) in enumerate(rows):
+        if portrait:
+            y = (167,444,883)[i]
+            box(20,y,508,420 if i==1 else 258)
+            label(46,y+56,name,28,mint,True,452,raw=True)
+            box(46,y+80,456,1,'304353',0)
+            for value,dy,size,ink,bold in (
+                    (primary,113,24,white,True),(detail,240 if i==1 else 183,20,muted,False)):
+                layout = text_layout(value,size,bold)
+                layout.set_width(456*Pango.SCALE)
+                layout.set_wrap(Pango.WrapMode.WORD_CHAR)
+                layout.set_height(-(4 if i==1 else 2))
+                layout.set_ellipsize(Pango.EllipsizeMode.END)
+                color(ink)
+                c.move_to(46,y+dy)
+                PangoCairo.show_layout(c,layout)
+        else:
+            y = 157+118*i
+            box(36,y,1204,107)
+            label(60,y+62,name,25,mint,True,189,raw=True)
+            box(270,y+20,1,67,'304353',0)
+            label(302,y+45,primary,23,white,True,914,raw=True)
+            label(302,y+80,detail,19,muted,False,914,raw=True)
+
+
 def settings_controls():
     # Share geometry between the touch targets and their drawn controls.
-    x,y,width = (40,278,468) if portrait else (56,258,466)
+    x,y,width = (40,278,468) if portrait else (56,238,466)
     step = (width+8)/4
     for i in range(4):
-        yield i*90,x+i*step,y,step-8,122
-    x,y,width,h = (40,552,468,144) if portrait else (588,216,632,91)
+        yield i*90,x+i*step,y,step-8,122 if portrait else 108
+    x,y,width,h = (40,533,468,118) if portrait else (588,209,632,77)
     for i,key in enumerate(group_titles):
         yield key,x,y+i*h,width,h
 
@@ -1844,7 +1928,11 @@ def settings_tap(px,py):
     if limit_pending is not None:
         limit_tap(px,py)
         return
-    global dim_menu,language_menu,language
+    global dim_menu,language_menu,language,info_menu
+    if info_menu:
+        if 20<=px<141 and 88<=py<147:
+            info_menu = False
+        return
     if language_menu:
         if 20<=px<141 and 88<=py<147:
             language_menu = False
@@ -1854,6 +1942,10 @@ def settings_tap(px,py):
                     language = code
                     language_menu = False
                 break
+        return
+    x,y,w,h = info_button()
+    if not dim_menu and x<=px<x+w and y<=py<y+h:
+        info_menu = True
         return
     x,y,w,h = limit_button()
     if not dim_menu and x<=px<x+w and y<=py<y+h:
@@ -1878,7 +1970,7 @@ def settings_tap(px,py):
                     set_idle(tuple(changed))
                     return
         return
-    x,y = (40,1022) if portrait else (56,401)
+    x,y = (40,1022) if portrait else (56,365)
     if x<=px<x+466 and y<=py<y+72:
         dim_menu = True
         return
@@ -1992,6 +2084,9 @@ def draw_idle():
 
 
 def draw_settings():
+    if info_menu:
+        draw_info()
+        return
     if limit_pending is not None:
         draw_limit()
         return
@@ -2007,11 +2102,11 @@ def draw_settings():
     centered(W-94,126,language.upper(),20,mint)
     label(W-55,128,'›',28,mint,True)
     x,y,w = (20,165,508) if portrait else (36,152,506)
-    box(x,y,w,278 if portrait else 344)
-    label(x+20,y+44,'Näytön suunta',25,white,True)
-    label(x+20,y+78,'Kierto myötäpäivään',19,muted)
-    x,y,w = (20,473,508) if portrait else (568,152,672)
-    box(x,y,w,524 if portrait else 344)
+    box(x,y,w,278 if portrait else 293)
+    label(x+20,y+(44 if portrait else 35),'Näytön suunta',25,white,True)
+    label(x+20,y+(78 if portrait else 67),'Kierto myötäpäivään',19,muted)
+    x,y,w = (20,465,508) if portrait else (568,152,672)
+    box(x,y,w,431 if portrait else 293)
     label(x+20,y+44,'Näkyvät sensoriryhmät',25,white,True)
     details = {'power':'Akun teho ja USB-tulo',
                'temperature':'Laitteen lämpötila-anturit',
@@ -2036,8 +2131,8 @@ def draw_settings():
             box(-12,-23,24,46,panel,4)
             box(-6,16,12,3,ink)
             c.restore()
-            centered(x+w/2,y+103,str(key)+'°',22,ink)
-    x,y = (40,1022) if portrait else (56,401)
+            centered(x+w/2,y+h-19,str(key)+'°',22,ink)
+    x,y = (40,1022) if portrait else (56,365)
     box(x,y,466,72,'284257',15)
     label(x+20,y+44,'Himmennys ja sammutus',22,white,True,383)
     label(x+425,y+46,'›',30,mint,True)
@@ -2046,6 +2141,7 @@ def draw_settings():
     label(x+18,y+39,'Latausraja',21,white,True,w-154)
     centered(x+w-87,y+39,str(charge_limit)+' %',20,mint)
     label(x+w-35,y+40,'›',28,mint,True)
+    draw_info_button()
 
 
 def log_button(x,y):
@@ -2500,7 +2596,8 @@ def popup():
 def navigate(target,direction=None):
     global limit_pending
     limit_pending = None
-    global page,offset,transition,dim_menu,last_poll,language_menu
+    global page,offset,transition,dim_menu,last_poll,language_menu,info_menu
+    info_menu = False
     language_menu = False
     dim_menu = False
     if log_target:

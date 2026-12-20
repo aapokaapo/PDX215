@@ -25,7 +25,11 @@ If Wi-Fi is missing check `systemctl status pdx-wifi` and `sudo journalctl -b -u
 
 ## Settings
 
-Swipe between pages. Settings defaults to English and provides language, orientation, sensor groups, brightness, dimming and screen timeout controls. The Podman page reflects the local user's workloads.
+Swipe between pages. Settings defaults to English and provides language, orientation, sensor groups, brightness, dimming and screen timeout controls. Tap the Fedora, Linux and Dashboard row to open **System information**. It shows the OS release, CPU architecture, running kernel release and build, Python version and display language. The dashboard identifier is the first 12 hexadecimal characters of the running script's SHA-256 digest. Compare it with `sha256sum /usr/local/bin/pdx-dashboard` on the phone.
+
+![System information with sample Fedora, Linux and dashboard details](../docs/images/system.png)
+
+The Podman page reflects the local user's workloads.
 
 ## Screen timeout
 
