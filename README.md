@@ -31,7 +31,14 @@ After setup, choose **one** command. The target selects where Fedora will run. B
 
 Use [SSH or Cockpit](fedora/README.md#first-sign-in) to manage Fedora. Both are enabled. Keep `out/` and `stock/` private. They can contain firmware, credentials and signing keys.
 
-This is an experimental port. Cellular service and hardware video encoding are outside this build. See [advanced build and testing notes](docs/advanced.md) for validation and limitations.
+## Experimental hardware support
+
+| Feature | Evidence from the XQ-BC52 | Requirements |
+| --- | --- | --- |
+| Cellular data (experimental) | LTE carried ping and HTTPS traffic on a provisioned phone. A device owner also reports working 5G. | A working SIM, Sony modem provisioning, radio services and a carrier profile. |
+| HEVC hardware encoding (experimental) | Qualcomm Venus encoded 720p and 1080p test video. The 1080p test decoded all 250 frames at 25 fps. | The matching Sony VPU firmware and FFmpeg with `hevc_v4l2m2m`. |
+
+These results come from a development handset. A fresh Fedora installation needs additional setup. See [hardware test results and prerequisites](docs/advanced.md#physical-device-tests).
 
 ## Dashboard
 

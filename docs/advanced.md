@@ -43,3 +43,25 @@ The package phase uses networking to install Fedora packages in an ARM64 guest. 
 The final guest boots the built kernel and initramfs with a copy of the Fedora filesystem on the selected virtual device. For UFS it uses a synthetic GPT, verifies the sibling partition is read-only and checks that userdata is writable. The guest checks effective SSH settings, logs in as admin over loopback using a temporary key, checks the Cockpit HTTPS endpoint and renders the dashboard. The test key exists only on the disposable copy.
 
 These checks do not establish bootloader compatibility, real media detection, USB power or role switching, networking on a physical LAN, display behavior, radio operation or battery safety. A recovery test on the actual handset remains essential.
+
+## Physical device tests
+
+The following results come from a provisioned Xperia 1 III XQ-BC52. The test phone and this project share the pinned kernel revision, Venus patch and VPU firmware digest. The installed kernel configuration and Fedora userspace differ from the current image. Fresh installations on each storage type still need hardware validation.
+
+### Cellular data (experimental)
+
+The kernel includes QRTR, IPA, RMNET and the Qualcomm remote processor driver. The firmware manifest includes the IPA firmware. Bringing up the modem also requires the matching Sony modem firmware, the handset's own calibration and identity data, Sony service support, ModemManager, NetworkManager WWAN and a suitable SIM and APN. The base image does not provision this entire sequence. Never copy identity data between devices.
+
+On the development handset, an earlier SIM1 test registered on LTE and routed traffic through the mobile interface while Wi-Fi remained the default route. Three pings returned and the HTTPS request passed certificate validation with HTTP 200. The device owner reports that 5G works. The recorded data test establishes LTE traffic only. No new cellular session was attempted during the HEVC checks. Voice calls, SMS, automatic failover and IPv6 remain unverified.
+
+### HEVC hardware encoding (experimental)
+
+Run the [manual HEVC test](../fedora/tests/test-hevc.sh) on an idle phone with a verified recovery route. Earlier driver revisions could reset the device. The test needs an accessible Qualcomm Venus encoder, FFmpeg and ffprobe with V4L2 M2M, lavfi, the PSNR filter and the HEVC metadata bitstream filter. Allow 64 MiB of temporary space. Use an account with access to the encoder.
+
+```sh
+sh fedora/tests/test-hevc.sh --hardware
+```
+
+The test generates ten seconds of 1080p video at 25 fps, pads the NV12 input to 1088 lines and signals the visible crop in the HEVC stream. It checks FFmpeg's selected driver, remuxes MPEG-TS to Matroska, decodes all frames and compares them with the generated source. It removes the temporary files on exit.
+
+On the physical handset, FFmpeg reported `qcom-venus`. All 250 frames decoded at 1920 × 1080 with 40 ms timestamp spacing and a mean frame PSNR of 42.63 dB. A separate end-to-end editing test removed two seconds from a synthetic ten-second transport stream. The output contained 200 HEVC frames and Opus audio, with a 9 ms difference between track end times. Long recordings, interlaced TV input, thermal stability and recovery after interruption need further testing.
