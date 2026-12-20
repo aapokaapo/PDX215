@@ -71,6 +71,10 @@ static int scan(struct root_device *root, enum medium target,
             }
             if (transport(link,parent)!=target) continue;
             if (target==UFS && (!child || !userdata(name,parent))) continue;
+            if (!uuid) {
+                printf("%s %s\n",name,parent);
+                continue;
+            }
             if (matches(dev,uuid)) {
                 if (++count>1) goto fail;
                 strcpy(root->name,name);
@@ -94,12 +98,58 @@ static void stop(const char *why)
     for (;;) sleep(60);
 }
 
-int main(void)
+// These helpers exist only in the initial RAM filesystem. The same transport
+// and GPT checks are used by both the installer and the normal boot path.
+static int helper(int argc, char **argv)
+{
+    char medium[16];
+    struct root_device disk;
+    if (sample("/root-target",medium,sizeof(medium))) return 1;
+    enum medium target=medium_name(medium);
+    if (target==UNKNOWN) return 1;
+    if (argc==2 && !strcmp(argv[1],"--candidates"))
+        return scan(&disk,target,NULL,0)!=0;
+    if (argc==4 && !strcmp(argv[1],"--guard") &&
+        strlen(argv[2])<sizeof(disk.name) && strlen(argv[3])<sizeof(disk.parent)) {
+        strcpy(disk.name,argv[2]);
+        strcpy(disk.parent,argv[3]);
+        return scan(&disk,target,NULL,1)!=0;
+    }
+    if (argc!=2 || strcmp(argv[1],"--confirm")) return 1;
+    int fd=input_key_fd("pmic_resin","pmic_resin/input0",KEY_VOLUMEUP);
+    if (fd<0) return 1;
+    int pressed=0;
+    for (int i=0;i<600;i++) {
+        struct input_event ev;
+        while (read(fd,&ev,sizeof(ev))==sizeof(ev)) {
+            if (ev.type!=EV_KEY || ev.code!=KEY_VOLUMEUP) continue;
+            if (ev.value==1) pressed=1;
+            if (pressed && ev.value==0) return 0;
+        }
+        msleep(100);
+    }
+    return 1;
+}
+
+static int installer(char *mode)
+{
+    int status;
+    pid_t pid=fork();
+    if (!pid) {
+        char *args[]={"/installer",mode,NULL};
+        char *env[]={"PATH=/usr/bin:/bin",NULL};
+        execve(args[0],args,env);
+        _exit(1);
+    }
+    return pid>0 && waitpid(pid,&status,0)==pid && status==0;
+}
+
+int main(int argc, char **argv)
 {
     char compatible[256],medium[16];
     struct root_device disk,again;
     unsigned char uuid[16];
-    if (getpid()!=1) return 1;
+    if (getpid()!=1) return helper(argc,argv);
     if (mount("devtmpfs","/dev","devtmpfs",0,NULL) ||
         mount("proc","/proc","proc",0,NULL) ||
         mount("sysfs","/sys","sysfs",0,NULL)) stop("mount failed");
@@ -123,14 +173,22 @@ int main(void)
             close(fd);
         }
     }
-    int found=0;
+    int found=0,installed=0;
     for (int i=0;i<90;i++) {
         int count=scan(&disk,target,uuid,0);
         if (count<0 || count>1) stop("block identity or protection failed");
         if (count==1) { found=1; break; }
+        char role[20];
+        if (i>=5 && ((!vm && !sample("/sys/class/usb_role/a600000.usb-role-switch/role",role,sizeof(role))
+                      && !strcmp(role,"device")) || (vm && !access("/dev/vport0p1",F_OK)))) break;
         sleep(1);
     }
-    if (!found) stop("paired root absent");
+    if (!found) {
+        if (vm && access("/dev/vport0p1",F_OK)) stop("paired root absent");
+        if (!installer("receive")) stop("installation cancelled or failed");
+        if (scan(&disk,target,uuid,0)!=1) stop("installed root unavailable");
+        installed=1;
+    }
     if (scan(&disk,target,uuid,1)<0) stop("cannot protect other partitions");
     printf("Paired %s root %s\n",medium,disk.path);
     if (mount(disk.path,"/newroot","ext4",MS_RDONLY,"noload")) stop("cannot inspect paired root");
@@ -140,6 +198,10 @@ int main(void)
     if (umount2("/newroot",0) || scan(&again,target,uuid,0)!=1 ||
         strcmp(disk.path,again.path) || strcmp(disk.parent,again.parent) ||
         scan(&again,target,uuid,1)<0 || mount(again.path,"/newroot","ext4",MS_NOATIME,NULL)) stop("root not ready");
+    if (installed) {
+        if (!installer("configure")) stop("network setup failed");
+        puts("Fedora installation complete. Starting Fedora.");
+    }
     if (chdir("/newroot") || mount("/sys","sys",NULL,MS_MOVE,NULL) ||
         mount("/proc","proc",NULL,MS_MOVE,NULL) || mount("/dev","dev",NULL,MS_MOVE,NULL) ||
         mount(".","/",NULL,MS_MOVE,NULL) || chroot(".") || chdir("/")) stop("switch root");

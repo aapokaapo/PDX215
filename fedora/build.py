@@ -14,6 +14,11 @@ import uuid
 from kernel.phone import firmware
 from fedora import vm
 
+# Wire format and tmpfs capacity shared with the ARM64 installer.
+BLOCK = 1024**2
+SIZE = 7 * 1024**3
+STAGING_LIMIT = 4 * 1024**3
+
 root = Path('out')
 build = root/'standalone'
 host = root/'host'
@@ -22,12 +27,29 @@ bundle = root/'device/android/bundle'
 inputs = ('pdx-dashboard dashboard-languages.tsv pdx-touch pdx-wifi-share '
           'pdx-idle.conf pdx-keys.conf 90-pdx-dashboard.rules pdx-keys.service '
           'pdx-poweroff.service pdx-poweroff.path pdx-touch.service pdx-thermal.service '
-          'pdx-led dashboard.conf').split()
+          'pdx-led dashboard.conf pdx-wifi pdx-wifi.service pdx-network-labels.service pdx-routing.conf').split()
 
 
 def digest(file):
     with file.open('rb') as stream:
         return hashlib.file_digest(stream,'sha256').hexdigest()
+
+
+def image_digest(path):
+    """Reject images that cannot fit in the phone's staging tmpfs before packaging."""
+    if path.stat().st_size != SIZE:
+        raise ValueError('Unexpected Fedora image size')
+    total = 0
+    empty = bytes(BLOCK)
+    h = hashlib.sha256()
+    with path.open('rb') as stream:
+        while chunk := stream.read(BLOCK):
+            h.update(chunk)
+            if chunk != empty:
+                total += BLOCK
+                if total > STAGING_LIMIT:
+                    raise ValueError('Fedora image exceeds installer RAM capacity')
+    return h.hexdigest()
 
 
 def verify_firmware(directory):
@@ -74,6 +96,13 @@ def make_overlay(work, files, password, key):
             archive.add(host/name,name)
         for name,source in files.items():
             archive.add(source,'firmware/'+name)
+        wlan='ath11k/WCN6855/hw1.1/'
+        manifest=''.join(f'{expected}  {name[len(wlan):]}\n'
+                         for name,expected in firmware() if name.startswith(wlan))
+        if not manifest:
+            raise ValueError('Missing Wi-Fi firmware manifest')
+        (work/'wifi.sha256').write_text(manifest)
+        archive.add(work/'wifi.sha256','wifi.sha256')
         archive.add(work/'admin.hash','admin.hash')
         if key:
             (work/'admin.pub').write_bytes(key)
@@ -84,9 +113,13 @@ def make_overlay(work, files, password, key):
 def make_ramdisk(work,files,identity,medium):
     tmp=work/'initramfs'
     tmp.mkdir()
-    for name in ('proc','dev','sys','lib','newroot'):
+    for name in ('proc','dev','sys','lib','newroot','stage'):
         (tmp/name).mkdir()
     shutil.copy(host/'init',tmp/'init')
+    shutil.copy(host/'installer',tmp/'installer')
+    (work/'install-key').write_bytes(secrets.token_bytes(32))
+    shutil.copy(work/'install-key',tmp/'install-key')
+    (tmp/'root-sha256').write_text(image_digest(work/'fedora.ext4')+'\n')
     (tmp/'root-id').write_bytes(identity.bytes)
     (tmp/'root-target').write_text(medium+'\n')
     for name in ('qcom-refgen-regulator','pdx-display-boot','cirrus_cs40l2x'):
@@ -149,7 +182,7 @@ def prepare():
         (work/'target').write_text(target+'\n')
         for path in (vm.kernel,vm.kernel.with_suffix('.gz'),build/'pdx215.dtb',build/'linux-next.commit'):
             shutil.copyfile(path,work/path.name)
-        names=('target','Image','Image.gz','pdx215.dtb','linux-next.commit','initramfs.cpio.gz','fedora.ext4')
+        names=('target','install-key','Image','Image.gz','pdx215.dtb','linux-next.commit','initramfs.cpio.gz','fedora.ext4')
         (work/'SHA256SUMS').write_text(''.join(f'{digest(work/name)}  {name}\n' for name in names))
         # Never leave a stale Android image beside a new filesystem.
         for old in ('SHA256SUMS','boot.img','boot.img.sha256'):

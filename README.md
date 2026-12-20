@@ -1,6 +1,6 @@
 # Fedora on the Sony Xperia 1 III
 
-Experimental build for **PDX215, XQ-BC52 only**. Build a pinned ARM64 Linux kernel by itself, or build a matching kernel, initramfs and Fedora Minimal filesystem with a touchscreen dashboard and Cockpit. The tools run on a Linux workstation. They do not unlock, flash or repartition a phone.
+Experimental build for **PDX215, XQ-BC52 only**. Build a pinned ARM64 Linux kernel by itself, or build a matching kernel, initramfs and Fedora Minimal filesystem with a touchscreen dashboard and Cockpit. The tools run on a Linux workstation. Unlocking and flashing are manual steps. The installer writes Fedora only after confirmation on both the workstation and the phone.
 
 ![Dashboard showing CPU history, memory, storage and network traffic](docs/images/overview.png)
 
@@ -14,20 +14,23 @@ Experimental build for **PDX215, XQ-BC52 only**. Build a pinned ARM64 Linux kern
 | `make modules` | Also build and sign the display, regulator and haptic drivers. |
 | `make prepare` | Prepare the Fedora filesystem and matching initramfs. |
 | `make phone` | Prepare Fedora and package `boot.img` after the recovery checks. |
+| `make install` | After flashing, send the matching Fedora image and network settings over USB. |
 
 ## Install from Android
 
-Start with the **[build, installation and flashing guide](docs/install.md)**. It covers workstation setup, importing the Sony files from Android, preparing a recovery path, installing Fedora and flashing `boot_a`. Use a full checkout for this workflow.
+Start with the **[build, installation and flashing guide](docs/install.md)**. You need a Linux workstation and a USB data cable. The phone writes its own storage. You can leave the microSD card in the phone. No Ethernet adapter or desktop card reader is required.
 
 After setup, choose **one** command. The target selects where Fedora will run. Building leaves the phone and storage media untouched.
 
 | Fedora storage | Build command | Installation |
 | --- | --- | --- |
 | Internal UFS (default) | `make phone` | [Replace Android userdata](docs/install.md#internal-ufs) |
-| Native microSD slot | `make phone TARGET=microsd` | [Prepare a card](docs/install.md#microsd) |
-| External USB drive | `make phone TARGET=usb` | [Prepare a drive](docs/install.md#usb-drive) |
+| Native microSD slot | `make phone TARGET=microsd` | [Install in the phone](docs/install.md#microsd) |
+| External USB drive | `make phone TARGET=usb` | [Connect the drive after transfer](docs/install.md#usb-drive) |
 
 **Back up the phone first.** Installing Fedora on UFS destroys the contents of Android userdata. Bootloader unlocking can erase data even with removable storage. Keep the matching `boot.img` and `fedora.ext4` together. Every build creates a new filesystem UUID and admin password.
+
+After the [recovery and image checks](docs/install.md#check-the-bootloader), **flash only `boot_a`**, reboot with the cable attached and run **`make install`**. Choose Wi-Fi (default), experimental mobile data, Ethernet or automatic routing. The phone verifies the transfer in RAM before asking for Volume Up confirmation. For a USB drive, swap the cable for the drive when prompted. The [installer and network options](docs/install.md#install-fedora) explain the hardware requirements and limits.
 
 Use [SSH or Cockpit](fedora/README.md#first-sign-in) to manage Fedora. Both are enabled. Keep `out/` and `stock/` private. They can contain firmware, credentials and signing keys.
 

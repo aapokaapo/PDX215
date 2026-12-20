@@ -1,10 +1,10 @@
 # Fedora, SSH and Cockpit
 
-Follow the [installation guide](../docs/install.md) to prepare Fedora on UFS, microSD or USB. Fedora Minimal runs systemd and NetworkManager. The build installs Cockpit, the dashboard and the Podman runtime. It creates no workloads or saved network profiles.
+Follow the [installation guide](../docs/install.md) to prepare Fedora on UFS, microSD or USB. Fedora Minimal runs systemd and NetworkManager. The build installs Cockpit, the dashboard and the Podman runtime. It creates no workloads. The USB installer can add your network profile on the phone at installation time.
 
 ## First sign-in
 
-Connect Ethernet on a trusted LAN and look for the DHCP lease for `xperia`. The `admin` account has sudo access through the wheel group. Its unique initial password is in `out/phone/admin-password` on your workstation. Keep this file private and change the password with `passwd` after signing in.
+Find the address on the dashboard Network page or look for the DHCP lease for `xperia` on your Wi-Fi or wired LAN. The `admin` account has sudo access through the wheel group. Its unique initial password is in `out/phone/admin-password` on your workstation. Keep this file private and change the password with `passwd` after signing in.
 
 - **SSH** is enabled on port 22. Run `ssh admin@<phone-ip>`, replacing the placeholder with the DHCP address. To add your public key at build time, append `SSH_PUBLIC_KEY="$HOME/.ssh/id_ed25519.pub"` to your chosen `make phone` command. Password login remains available. The phone generates its own SSH host keys on first boot.
 - **Cockpit** is enabled at `https://<phone-ip>:9090`. Use the same account. The initial certificate may be self-signed.
@@ -12,6 +12,16 @@ Connect Ethernet on a trusted LAN and look for the DHCP lease for `xperia`. The 
 Verify the SSH host key or Cockpit certificate over a trusted channel before entering credentials. Check unexpected changes before reconnecting. Root login is locked.
 
 The local display starts the dashboard automatically under the separate unprivileged `dashboard` account. Anyone with physical access can operate its controls, including Wi-Fi sharing. Only display the Wi-Fi QR code to trusted people. The QR code contains the network password.
+
+## Network management
+
+The [USB installer](../docs/install.md#network-preference) offers Wi-Fi by default. The selected Wi-Fi or mobile profile reconnects automatically with a route metric of 50. When mobile is preferred, the optional Wi-Fi profile uses 650 so you can still manage the phone on the LAN. Lower metrics win for equivalent routes. Without an explicit preference, the defaults are Ethernet (100), Wi-Fi (650) and mobile (950). These priorities apply to available connections. They do not monitor Internet reachability.
+
+Inspect connections with `nmcli device status`, `nmcli connection show --active` and `ip route`. To add a network later, use `sudo nmcli --ask device wifi connect "your SSID"`. Keep a second way to reach the phone before changing your current route.
+
+Wi-Fi setup creates a random local MAC address per installation for scanning and connecting to the initial network. The passphrase stays in a root-only NetworkManager file on the Fedora filesystem. Protect the storage. The files on the workstation contain the pairing key and initial admin password. They do not contain your Wi-Fi passphrase.
+
+If Wi-Fi is missing check `systemctl status pdx-wifi` and `sudo journalctl -b -u pdx-wifi -u NetworkManager`. The service checks the Sony firmware before enabling the radio once per boot. For [experimental mobile data](../docs/advanced.md#cellular-data-experimental), check `mmcli -L` before troubleshooting the APN. The supplied profile requires a provisioned modem and an unlocked SIM.
 
 ## Settings
 

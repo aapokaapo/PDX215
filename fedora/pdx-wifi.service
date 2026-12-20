@@ -1,0 +1,15 @@
+[Unit]
+Description=Enable Xperia WCN6855 station once per boot
+ConditionPathExists=/sys/module/ath11k_pci/parameters/pdx215_wlan
+ConditionPathExists=/usr/lib/firmware/ath11k/WCN6855/hw1.1
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/pdx-wifi
+RemainAfterExit=yes
+TimeoutStartSec=30
+
+[Install]
+WantedBy=multi-user.target

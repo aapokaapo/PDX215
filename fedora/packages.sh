@@ -8,11 +8,12 @@ test "$(cat /sys/block/vda/serial)" = xperia-build
 export LC_ALL=C.UTF-8
 nm-online --timeout=90
 dnf -y --setopt=install_weak_deps=False --setopt=gpgcheck=True install \
+    NetworkManager-wwan ModemManager mobile-broadband-provider-info libqmi-utils \
     cockpit cockpit-system NetworkManager-wifi podman sudo iproute \
     python3-cairo python3-evdev python3-psutil python3-qrcode python3-gobject \
     gobject-introspection pango abattis-cantarell-fonts google-noto-sans-cjk-vf-fonts \
     google-noto-sans-arabic-vf-fonts google-noto-sans-devanagari-vf-fonts
-rpm -q cockpit cockpit-system podman
+rpm -q cockpit cockpit-system podman NetworkManager-wwan ModemManager mobile-broadband-provider-info libqmi-utils
 python3 -I -c 'import evdev, cairo, psutil, qrcode, gi; gi.require_version("PangoCairo","1.0"); from gi.repository import PangoCairo; import gi._gi_cairo'
 dnf clean all
 sync

@@ -11,6 +11,11 @@ case "$XPERIA_TEST_TARGET:$root" in
 esac
 test "$(blockdev --getro "$root")" = 0
 echo "Verified $XPERIA_TEST_TARGET root $root"
+systemctl is-enabled --quiet pdx-wifi.service
+systemctl is-enabled --quiet ModemManager.service
+(cd /usr/lib/firmware/ath11k/WCN6855/hw1.1 && sha256sum --quiet -c /usr/local/share/pdx-wifi.sha256)
+test -x /usr/local/libexec/pdx-wifi
+test -s /etc/NetworkManager/conf.d/20-xperia-routing.conf
 systemctl is-active --quiet cockpit.socket
 systemctl is-enabled --quiet sshd.service
 systemctl is-active --quiet sshd.service

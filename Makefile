@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := kernel
-.PHONY: kernel check modules firmware prepare phone test test-dashboard
+.PHONY: install test-install test-installer kernel check modules firmware prepare phone test test-dashboard
 
 kernel:
 	./kernel/build.sh
@@ -22,6 +22,16 @@ prepare: firmware
 	python3 -B tools/check-graph.py
 	./fedora/prepare-fedora.sh
 	python3 -B -m fedora.build
+
+install:
+	python3 -B -m fedora.install
+
+test-installer:
+	cd installer && go test ./...
+	python3 -B -m unittest tests.test_install
+
+test-install: test-installer
+	python3 -B -m tests.install_vm
 
 phone: prepare
 	python3 -B -m boot.package

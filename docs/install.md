@@ -5,8 +5,14 @@ This experimental port targets the **Sony XQ-BC52 (PDX215)** with the matching S
 1. [Prepare recovery and backups](#recovery-and-backups)
 2. [Set up the workstation](#workstation-setup) and [import the Sony files](#import-from-android)
 3. [Build and verify boot.img](#build-bootimg)
-4. Install Fedora on **one** destination — [internal UFS](#internal-ufs), [microSD](#microsd) or [a USB drive](#usb-drive)
-5. [Flash boot_a](#flash-boot_a) and [connect to Fedora](#first-boot)
+4. [Flash boot_a and reboot](#flash-boot_a) with the USB data cable connected
+5. [Send Fedora over USB and choose a network](#install-fedora)
+6. Confirm **one** destination on the phone — [internal UFS](#internal-ufs), [microSD](#microsd) or [a USB drive](#usb-drive)
+7. [Connect to Fedora](#first-boot)
+
+**Hardware validation is still pending for this installer.** In particular, USB enumeration after fastboot, the on-screen confirmation and switching the port to drive mode need testing on the handset. Keep an independent recovery route available.
+
+The workstation needs Internet access for the build. The phone can complete installation offline. You need neither a wired LAN nor a workstation card reader.
 
 ## Recovery and backups
 
@@ -17,18 +23,28 @@ This experimental port targets the **Sony XQ-BC52 (PDX215)** with the matching S
 
 ## Workstation setup
 
-Use a normal user account, a path without spaces and at least 35 GiB of free space. On Fedora install Git, then install the [kernel dependencies](../kernel/README.md) and the additional tools below. Install GNOME Disks for the graphical image restore steps. Use a full checkout.
+Use a normal user account, a path without spaces and at least 35 GiB of free space. On Fedora install Git, then install the [kernel dependencies](../kernel/README.md) and the additional tools below. Use a full checkout.
 
 ```sh
 git clone https://github.com/aapokaapo/PDX215.git
 cd PDX215
-sudo dnf install android-tools openssh-clients distribution-gpg-keys gnupg2 gnupg2-verify xz e2fsprogs qemu-system-aarch64-core cpio rsync python3-pip python3-devel libyaml-devel swig
+sudo dnf install android-tools golang openssh-clients distribution-gpg-keys gnupg2 gnupg2-verify xz e2fsprogs qemu-system-aarch64-core cpio rsync python3-pip python3-devel libyaml-devel swig
 python3 -m venv --system-site-packages .venv
 . .venv/bin/activate
 python3 -m pip install dtschema
 ```
 
 Activate the environment again when opening another shell. For the kernel and device tree alone run `make`. Neither file can be flashed directly to boot_a. See the [advanced guide](advanced.md) for build diagnostics.
+
+### USB access for the installer
+
+Use a trusted computer and a direct USB data cable. The installer appears as a CDC ACM serial port after fastboot. You need read and write access to that port as your normal user. On a Fedora desktop with systemd-logind you can grant the active local user access and prevent modem probes by putting the following single line in `/etc/udev/rules.d/70-xperia-installer.rules` before connecting the phone.
+
+```udev
+SUBSYSTEM=="tty", KERNEL=="ttyACM*", ATTRS{idVendor}=="1d6b", ATTRS{idProduct}=="0104", ATTRS{product}=="Xperia Fedora installer", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
+```
+
+Run `sudo udevadm control --reload-rules` after adding the rule. This rule applies only to the installer. Android debugging and fastboot use different USB interfaces.
 
 ## Import from Android
 
@@ -96,54 +112,68 @@ test "$(stat -c %s out/phone/boot.img)" -le 100663296 &&
 blkid -p -s TYPE -s UUID out/phone/fedora.ext4
 ```
 
-Stop on failure. Confirm the printed target matches your choice and record the ext4 UUID. Save the complete `out/phone/` directory privately. Every preparation creates a fresh filesystem UUID and password. **Never mix builds** or rerun the build between installing the filesystem and flashing its boot image.
-
-## Install Fedora
-
-`fedora.ext4` is a 7 GiB filesystem image. Restore the image to the selected destination. Copying it as a file into an existing filesystem will not boot. Restoring it **overwrites the selected destination**. The filesystem stays 7 GiB even on larger media. The initramfs checks both the selected storage type and the UUID. It checks the Fedora marker on a read-only mount before starting the system. It never switches to another storage type.
-
-### Internal UFS
-
-**This destroys Android userdata, including internal shared storage.** This route requires an independently tested recovery environment that runs without userdata and can restore a raw image to one unmounted partition. The project does not supply that environment. If you lack it, choose microSD or USB before building.
-
-1. Boot the independent recovery. Keep userdata unmounted and disable automatic mounting. In its shell inspect `lsblk -b -o PATH,PKNAME,TYPE,SIZE,START,LOG-SEC,PARTLABEL,PARTUUID,MOUNTPOINTS`. Compare with the saved partition map for this handset. Require exactly one existing UFS GPT partition named `userdata`. Verify parent, start, size, PARTUUID, 4096-byte logical sectors and at least 7516192768 bytes. Never infer the destination from a disk number.
-2. In recovery, make the verified `fedora.ext4` available from a separate drive that supports files over 4 GiB. Check its SHA-256 against the workstation manifest. Use recovery's raw image restore feature with **only the existing userdata partition** as destination. Keep every other partition protected. Cancel if the tool offers only a whole disk, a format operation, a partition change or an Android update installer.
-3. Alternatively, if recovery can export **only** that unmounted partition as a USB mass-storage device, verify its exact byte size and identity on the workstation. Use the [image restore steps](#restore-and-verify-an-image) on this export alone. Never export the entire UFS disk for this operation.
-4. In recovery verify the same GPT identity, start and size again. Run `blkid -p -s TYPE -s UUID /path/to/verified-userdata` on the unmounted partition. Require ext4 and the UUID recorded during the build. Return directly to fastboot. **Do not start Android with Fedora on userdata.**
-
-### microSD
-
-Use a dedicated card, preferably 16 GB or larger. Connect it to the workstation in a card reader. Follow [restore and verification](#restore-and-verify-an-image), safely eject it and put it in the powered-off phone's native microSD slot. A card used through a USB reader on the phone requires a USB build.
-
-### USB drive
-
-Use a dedicated drive, preferably 16 GB or larger. Follow [restore and verification](#restore-and-verify-an-image) and safely eject it. Have a powered USB-C host hub ready with the drive connected. The phone's port is needed for fastboot until reboot. Keep the drive connected throughout Fedora operation.
-
-### Restore and verify an image
-
-1. On the workstation compare `lsblk -b -o PATH,MODEL,SERIAL,TRAN,SIZE,TYPE,MOUNTPOINTS` before and after connecting the target. Confirm the exact model, serial where available and capacity. Disconnect unrelated removable disks. Stop if unsure. Unmount any automatically mounted filesystems on the target.
-2. In GNOME Disks select the dedicated device, check its identity again and choose **Restore Disk Image…** from the drive menu. Select `out/phone/fedora.ext4` and confirm only after checking the destination. This replaces the contents of that device, including any partition table. For a recovery export, the device must represent only userdata.
-3. Wait until writing finishes. Run `sync` and `sudo blkid -p -s TYPE -s UUID /path/to/verified-device` using the actual destination path. Require ext4 and exactly the UUID recorded above. Safely eject the device or end the recovery export.
+Stop on failure. Confirm the printed target matches your choice and record the ext4 UUID. Save the complete `out/phone/` directory privately. Every preparation creates a fresh filesystem UUID, installation key and password. **Never mix builds** or rerun the build between flashing and installing.
 
 ## Flash boot_a
 
-With Fedora installed, return to fastboot. Repeat [all bootloader checks](#check-the-bootloader) using the connected phone's serial and [verify the paired files](#build-bootimg) again. Confirm A is still active, the image fits and the recovery route remains available. Flash only the Android boot image.
+Fully charge the phone. For microSD, insert the dedicated card in the powered-off phone first. For external USB, leave the drive disconnected until the phone has received Fedora. Keep your backups separate from all installation media.
+
+Return to fastboot. Repeat [all bootloader checks](#check-the-bootloader) using the connected phone's serial and [verify the paired files](#build-bootimg) again. Confirm A is still active, the image fits and the recovery route remains available. Flash only the Android boot image.
 
 ```sh
 fastboot -s "$FB" flash boot_a out/phone/boot.img
 ```
 
-Wait for successful transfer **and** write results. On failure stop and keep fastboot available. On success, make sure the selected storage is ready. Reboot in a separate step.
+Wait for successful transfer **and** write results. On failure stop and keep fastboot available. On success reboot in a separate step.
 
 ```sh
 fastboot -s "$FB" reboot
 ```
 
-For USB, immediately replace the workstation cable with the powered hub and drive. The initramfs waits up to about 90 seconds for its paired root.
+**Keep the cable connected for every destination, including USB.** When no matching Fedora root is present, the phone starts a RAM installer. If it already finds the paired root it starts Fedora directly.
+
+## Install Fedora
+
+From the same checkout, as the same user, run this immediately after rebooting.
+
+```sh
+make install
+```
+
+1. Check the printed destination against `out/phone/target`. This was fixed at build time. Type the exact confirmation shown, such as `INSTALL microsd`. You cannot override it with a different target at transfer time.
+2. Choose a [network preference](#network-preference). The workstation checks the build and connects to the matching installer automatically. Keep the installation key, boot image and admin password private. The transfer checks both peers and the image digest. The USB link carries the network settings **without encryption**. Use only a trusted direct connection.
+3. Wait for verification in phone RAM. The phone allows up to five minutes for a USB connection and 30 minutes for the transfer once connected. The workstation finishing means the transfer succeeded. **The phone still needs to write Fedora.**
+4. Follow the destination instructions below. Check the on-screen device, start offset (512-byte sectors), capacity and partition UUID where present. **Press and release Volume Up within 60 seconds only if the destination is correct.** To cancel, wait without pressing it. If the screen is unreadable or anything differs, let it cancel.
+5. Keep the phone powered and leave the destination connected. The phone writes and verifies the image, saves the network settings and starts Fedora. Interrupting a write can destroy the previous data even if verification fails.
+
+The destination must hold at least 7 GiB (7,516,192,768 bytes). The filesystem stays 7 GiB on larger media. Use dedicated removable media of at least 16 GB. The installer accepts a single existing partition or an unpartitioned device and overwrites that partition or device. Multiple candidate disks or partitions are rejected. Back up the **entire** medium before use. The installer never falls back to another storage type.
+
+### Network preference
+
+| Prompt choice | First boot |
+| --- | --- |
+| `wifi` (Enter) | Enter a visible SSID and a WPA2 Personal passphrase of 8–63 printable ASCII characters. Fedora saves a private NetworkManager profile and prefers Wi-Fi. |
+| `mobile` | Enter your carrier APN and optionally a fallback Wi-Fi network for local access. Fedora prefers a home-network-only IPv4 profile. Automatic mobile data may incur charges. A working SIM and [Sony modem provisioning](advanced.md#cellular-data-experimental) are required. The installer does not provision the modem or unlock a SIM. |
+| `ethernet` | Prefer wired DHCP when an adapter is available. |
+| `auto` | Add no credentials. Available routes default to Ethernet, then Wi-Fi, then mobile. |
+
+If the modem is unprovisioned, select Wi-Fi or supply the fallback SSID and passphrase. The fallback keeps a local Wi-Fi route while mobile data has priority for Internet traffic. A carrier may block inbound SSH and Cockpit even when mobile Internet works. See [network management](../fedora/README.md#network-management) to adjust the preference later.
+
+### Internal UFS
+
+**This destroys Android userdata, including internal shared storage.** Compare the displayed partition details to the saved partition map for this handset. The installer requires a single existing UFS GPT partition named `userdata`, checks its geometry against the kernel and protects the other internal partitions. It leaves the GPT and slot selection intact. Do not start Android with Fedora on userdata.
+
+### microSD
+
+Leave the dedicated card in the phone's native slot throughout the transfer, installation and operation. Check that the on-screen target is `microsd`. A card in an external USB reader requires a USB build.
+
+### USB drive
+
+Wait until prompted after RAM verification. Unplug the computer cable and connect **only the intended drive** to the phone within 90 seconds using USB-C or an OTG adapter. The phone must switch to host mode and supply enough power. Use a powered hub if the drive requires one. Verify the destination after the swap and leave the drive connected while Fedora is running. On later boots connect it before powering on.
 
 ## First boot
 
-Connect Ethernet with DHCP on a trusted network. Find the lease for `xperia` and use [SSH or Cockpit](../fedora/README.md#first-sign-in). Verify `findmnt -no SOURCE,FSTYPE,UUID /` against the recorded UUID and check `systemctl --failed`. Change the generated password with `passwd`.
+Look for the phone's address on the dashboard Network page or the DHCP lease for `xperia` on your Wi-Fi or wired network. Use [SSH or Cockpit](../fedora/README.md#first-sign-in). Verify `findmnt -no SOURCE,FSTYPE,UUID /` against the recorded UUID and check `systemctl --failed`. Change the generated password with `passwd`.
 
 If the device powers off or fails to start, stop after the first failure. Check power, media, target, UUID and checksums. [Android A/B retry handling](https://source.android.com/docs/core/ota/ab/ab_implement) can switch slots after failures. Do not assume Fedora marked a slot successful. Recheck the bootloader state before any retry.
 

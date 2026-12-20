@@ -1,0 +1,30 @@
+#!/usr/bin/bash
+# Fedora may rename wlan0. Match the physical device instead of the name.
+set -eu
+dev=/sys/bus/pci/devices/0000:01:00.0
+param=/sys/module/ath11k_pci/parameters/pdx215_wlan
+grep -qx 'PCI_ID=17CB:1103' "$dev/uevent"
+grep -qx 'PCI_SUBSYS_ID=17CB:0108' "$dev/uevent"
+ready() {
+    local net
+    for net in "$dev"/net/*; do
+        if [[ -d $net/phy80211 ]]; then return 0; fi
+    done
+    return 1
+}
+ready && exit 0
+[[ ! -L $dev/driver && $(cat "$param") == N ]]
+cd /usr/lib/firmware/ath11k/WCN6855/hw1.1
+sha256sum -c /usr/local/share/pdx-wifi.sha256
+# Never retry a failed MHI/QMI initialization during the same boot.
+mkdir /run/pdx-wlan-probe
+trap 'echo N >"$param"' EXIT
+echo Y >"$param"
+echo 0000:01:00.0 >/sys/bus/pci/drivers/ath11k_pci/bind
+echo N >"$param"
+trap - EXIT
+for i in {1..12}; do
+    ready && exit 0
+    sleep 1
+done
+ready

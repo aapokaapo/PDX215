@@ -26,6 +26,8 @@ make test-dashboard
 
 `make test` checks kernel sources and patches, phone import, storage detection, power policy and packaging logic. The dashboard tests use simulated data.
 
+Run `make test-installer` for the Go and Python installer tests. Install Go 1.22 or newer and NetworkManager on the workstation to include offline parsing of Wi-Fi and mobile profiles. These tests use temporary files and a simulated peer.
+
 ## Test a Fedora build
 
 Import the approved firmware first as described in the installation guide. Run one target at a time. Save any paired output privately before switching targets because each successful preparation replaces `out/phone/` build products and invalidates the previous boot image.
@@ -41,6 +43,14 @@ Repeat with `TARGET=microsd` or `TARGET=usb`. For a cached build verify the sour
 The package phase uses networking to install Fedora packages in an ARM64 guest. Provisioning and the final check run without a network adapter. Inspect `out/fedora/packages.log`, `provision.log` and `check.log` as applicable. A verified cache can skip the package phase. Treat logs as private.
 
 The final guest boots the built kernel and initramfs with a copy of the Fedora filesystem on the selected virtual device. For UFS it uses a synthetic GPT, verifies the sibling partition is read-only and checks that userdata is writable. The guest checks effective SSH settings, logs in as admin over loopback using a temporary key, checks the Cockpit HTTPS endpoint and renders the dashboard. The test key exists only on the disposable copy.
+
+### Test the USB installation path
+
+After `make prepare`, run `make test-install` as a normal user. It uses the target saved in `out/phone/target`. Allow at least 16 GiB of extra disk space, 6 GiB of free RAM and time for a complete write and readback. Emulated SD storage can be particularly slow. For each additional target repeat preparation and the test. No packaged boot image or real storage device is required.
+
+The builder checks that the 7 GiB image fits the 4 GiB staging area by counting nonzero 1 MiB blocks. The installer checks the digest over the full image, including skipped zero blocks.
+
+The test sends the prepared image over a local Unix socket to a virtio serial port, installs it on a disposable disk, boots the installed root to the systemd power-off target and checks the Wi-Fi profile with debugfs. The microSD fixture includes a single existing partition. The USB fixture tests the mobile profile with fallback Wi-Fi on a bare drive. Only the emulated board uses this port and skips the physical Volume Up prompt. See `out/fedora/install-<target>.log`.
 
 These checks do not establish bootloader compatibility, real media detection, USB power or role switching, networking on a physical LAN, display behavior, radio operation or battery safety. A recovery test on the actual handset remains essential.
 

@@ -10,7 +10,7 @@ test "$(cat /sys/block/vda/serial)" = xperia-build
 work=$(mktemp -d /run/pdx.XXXXXXXX)
 cd "$work"
 python3 -I -c "import tarfile; tarfile.open('/xperia-files.tar', mode='r|').extractall(filter='data')"
-rpm -q cockpit cockpit-system NetworkManager-wifi podman openssh-server openssh-clients
+rpm -q cockpit cockpit-system NetworkManager-wifi podman NetworkManager-wwan ModemManager mobile-broadband-provider-info libqmi-utils openssh-server openssh-clients
 groupadd --system pdx-dashboard
 useradd -m -u 1000 -G pdx-dashboard dashboard
 useradd -m -G wheel -s /bin/bash admin
@@ -30,7 +30,10 @@ fi
 install -Dm755 pdx-dashboard /usr/local/bin/pdx-dashboard
 install -Dm644 dashboard-languages.tsv /usr/local/share/pdx-dashboard/dashboard-languages.tsv
 install -d /usr/local/libexec
-install -m755 pdx-touch pdx-device pdx-wifi-share dashboard-blit.so /usr/local/libexec
+install -Dm644 pdx-routing.conf /etc/NetworkManager/conf.d/20-xperia-routing.conf
+install -d -m700 /etc/NetworkManager/system-connections
+install -Dm644 wifi.sha256 /usr/local/share/pdx-wifi.sha256
+install -m755 pdx-touch pdx-device pdx-wifi pdx-wifi-share dashboard-blit.so /usr/local/libexec
 install -m755 pdx-keys pdx-led /usr/bin
 install -m755 brightness.sh /usr/bin/pdx-brightness
 install -m644 pdx-idle.conf pdx-keys.sh /etc
@@ -52,7 +55,7 @@ systemctl --root=/ enable sshd.service
 systemctl --root=/ mask initial-setup.service
 systemctl --root=/ set-default multi-user.target
 echo "Enabling services"
-systemctl --root=/ enable NetworkManager.service cockpit.socket getty@tty1.service pdx-touch.service pdx-keys.service pdx-thermal.service
+systemctl --root=/ enable NetworkManager.service ModemManager.service pdx-wifi.service pdx-network-labels.service cockpit.socket getty@tty1.service pdx-touch.service pdx-keys.service pdx-thermal.service
 if rpm -q firewalld >/dev/null; then
     firewall-offline-cmd --add-service=cockpit
     firewall-offline-cmd --add-service=ssh
