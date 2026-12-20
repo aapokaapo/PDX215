@@ -12,7 +12,8 @@ check:
 	python3 -B -m unittest kernel.tests.test_phone
 
 # Export a shell environment path, never interpolate an ADB serial into shell code.
-export FIRMWARE SERIAL RECOVERY_BOOT
+TARGET ?= ufs
+export FIRMWARE SERIAL RECOVERY_BOOT TARGET SSH_PUBLIC_KEY
 firmware:
 	python3 -B -m fedora.import_firmware
 
@@ -27,6 +28,9 @@ phone: prepare
 
 test: check
 	python3 -B -m unittest charge.tests.test_policy charge.tests.test_setting tests.test_build
+	@mkdir -p out/tests
+	$(CC) -I. -O2 -Wall -Wextra -Werror tests/storage.c -o out/tests/storage
+	./out/tests/storage
 
 test-dashboard:
 	python3 -B fedora/tests/test-settings.py

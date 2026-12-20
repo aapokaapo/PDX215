@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0
-// Portable Fedora root on a USB disk. Never mount internal flash or microSD.
+// Select the paired Fedora filesystem on exactly one configured transport.
 #include <nolibc.h>
 #include <linux/fs.h>
 #include <linux/mount.h>
 #include "io.h"
 #include "boot.h"
+#include "storage.h"
 
 static int matches(const char *disk, const unsigned char *uuid)
 {
@@ -19,9 +20,26 @@ static int matches(const char *disk, const unsigned char *uuid)
     return ok;
 }
 
-// An sdX name alone cannot distinguish UFS and USB. Walk the transport path
-// and check the filesystem ID before considering even a read-only mount.
-static int find_root(char *root, const unsigned char *uuid)
+struct root_device {
+    char name[64],parent[64],path[72];
+};
+
+static int protect(const char *dev)
+{
+    int fd=open(dev,O_RDONLY|O_NONBLOCK|O_CLOEXEC),one=1,ro=0;
+    if (fd<0) return -1;
+    if (!ioctl(fd,BLKROGET,&ro) && !ro) {
+        ioctl(fd,BLKROSET,&one);
+        if (ioctl(fd,BLKROGET,&ro)) ro=0;
+    }
+    close(fd);
+    return ro ? 0 : -1;
+}
+
+// Do not set the parent disk read-only when the root is one of its
+// partitions. Protect every other internal partition before the first mount.
+static int scan(struct root_device *root, enum medium target,
+                const unsigned char *uuid, int guard)
 {
     char data[4096] __attribute__((aligned(8)));
     int dir=open("/sys/class/block",O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -31,32 +49,41 @@ static int find_root(char *root, const unsigned char *uuid)
         for (int i=0;i<n;) {
             struct linux_dirent64 *d=(void *)(data+i);
             i+=d->d_reclen;
-            char path[300],link[1024],dev[300];
-            if (strncmp(d->d_name,"sd",2) && strncmp(d->d_name,"mmcblk",6)) continue;
-            snprintf(path,sizeof(path),"/sys/class/block/%s",d->d_name);
-            snprintf(dev,sizeof(dev),"/dev/%s",d->d_name);
-            int len=readlink(path,link,sizeof(link)-1);
-            if (len<=0 || len>=(int)sizeof(link)-1) { count=-1; goto done; }
+            const char *name=d->d_name;
+            if (strncmp(name,"sd",2) && strncmp(name,"mmcblk",6)) continue;
+            char sys[128],link[1024],dev[72];
+            if (strlen(name)>=sizeof(root->name)) goto fail;
+            snprintf(sys,sizeof(sys),"/sys/class/block/%s",name);
+            snprintf(dev,sizeof(dev),"/dev/%s",name);
+            int len=readlink(sys,link,sizeof(link)-1);
+            if (len<=0 || len>=(int)sizeof(link)-1) goto fail;
             link[len]=0;
-            if (strstr(link,"/usb") && !strncmp(d->d_name,"sd",2)) {
-                if (matches(dev,uuid)) {
-                    ++count;
-                    strcpy(root,dev);
-                }
-            } else {
-                int fd=open(dev,O_RDONLY|O_NONBLOCK|O_CLOEXEC),one=1,ro=0;
-                if (fd<0) { count=-1; goto done; }
-                ioctl(fd,BLKROSET,&one);
-                int rc=ioctl(fd,BLKROGET,&ro);
-                close(fd);
-                if (rc || !ro) { count=-1; goto done; }
+            char *parent=strstr(link,"/block/");
+            if (!parent) goto fail;
+            parent+=7;
+            char *child=strchr(parent,'/');
+            if (child) *child=0;
+            if (!*parent || strlen(parent)>=sizeof(root->parent)) goto fail;
+            if (guard) {
+                if (strcmp(name,root->parent) && strcmp(name,root->name) &&
+                    !usb_path(link) && protect(dev)) goto fail;
+                continue;
+            }
+            if (transport(link,parent)!=target) continue;
+            if (target==UFS && (!child || !userdata(name,parent))) continue;
+            if (matches(dev,uuid)) {
+                if (++count>1) goto fail;
+                strcpy(root->name,name);
+                strcpy(root->parent,parent);
+                strcpy(root->path,dev);
             }
         }
     }
-    if (n<0) count=-1;
-done:
     close(dir);
-    return count;
+    return n<0 ? -1 : count;
+fail:
+    close(dir);
+    return -1;
 }
 
 static void stop(const char *why)
@@ -69,7 +96,8 @@ static void stop(const char *why)
 
 int main(void)
 {
-    char compatible[256],disk[300];
+    char compatible[256],medium[16];
+    struct root_device disk,again;
     unsigned char uuid[16];
     if (getpid()!=1) return 1;
     if (mount("devtmpfs","/dev","devtmpfs",0,NULL) ||
@@ -78,6 +106,10 @@ int main(void)
     if (sample(DT_ROOT "compatible",compatible,sizeof(compatible))) stop("missing board");
     int vm=!strcmp(compatible,"linux,dummy-virt");
     if (!vm && strcmp(compatible,"sony,pdx215-generic")) stop("unexpected board");
+    if (sample("/root-target",medium,sizeof(medium))) stop("missing storage target");
+    enum medium target=medium_name(medium);
+    if (target==UNKNOWN) stop("invalid storage target");
+    printf("Fedora target %s\n",medium);
     int fd=open("/root-id",O_RDONLY|O_CLOEXEC);
     if (fd<0 || read(fd,uuid,16)!=16) stop("missing UUID");
     close(fd);
@@ -93,18 +125,21 @@ int main(void)
     }
     int found=0;
     for (int i=0;i<90;i++) {
-        int count=find_root(disk,uuid);
+        int count=scan(&disk,target,uuid,0);
         if (count<0 || count>1) stop("block identity or protection failed");
         if (count==1) { found=1; break; }
         sleep(1);
     }
     if (!found) stop("paired root absent");
-    if (mount(disk,"/newroot","ext4",MS_RDONLY,"noload")) stop("cannot inspect USB root");
+    if (scan(&disk,target,uuid,1)<0) stop("cannot protect other partitions");
+    printf("Paired %s root %s\n",medium,disk.path);
+    if (mount(disk.path,"/newroot","ext4",MS_RDONLY,"noload")) stop("cannot inspect paired root");
     if (access("/newroot/usr/lib/systemd/systemd",X_OK) ||
         access("/newroot/usr/local/bin/pdx-dashboard",X_OK) ||
         access("/newroot/etc/xperia-root",F_OK)) stop("unprepared filesystem");
-    if (umount2("/newroot",0) || find_root(disk,uuid)!=1 ||
-        mount(disk,"/newroot","ext4",MS_NOATIME,NULL)) stop("root not ready");
+    if (umount2("/newroot",0) || scan(&again,target,uuid,0)!=1 ||
+        strcmp(disk.path,again.path) || strcmp(disk.parent,again.parent) ||
+        scan(&again,target,uuid,1)<0 || mount(again.path,"/newroot","ext4",MS_NOATIME,NULL)) stop("root not ready");
     if (chdir("/newroot") || mount("/sys","sys",NULL,MS_MOVE,NULL) ||
         mount("/proc","proc",NULL,MS_MOVE,NULL) || mount("/dev","dev",NULL,MS_MOVE,NULL) ||
         mount(".","/",NULL,MS_MOVE,NULL) || chroot(".") || chdir("/")) stop("switch root");

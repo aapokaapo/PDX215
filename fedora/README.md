@@ -1,10 +1,15 @@
-# Fedora and Cockpit
+# Fedora, SSH and Cockpit
 
-Follow the [phone build guide](../README.md) to prepare a paired USB root and initramfs. Fedora Minimal runs systemd and NetworkManager. The build installs Cockpit, the dashboard and the Podman runtime. It creates no workloads or saved network profiles.
+Follow the [installation guide](../docs/install.md) to prepare Fedora on UFS, microSD or USB. Fedora Minimal runs systemd and NetworkManager. The build installs Cockpit, the dashboard and the Podman runtime. It creates no workloads or saved network profiles.
 
 ## First sign-in
 
-Find the DHCP lease for `xperia` on your router. From a trusted LAN open `https://<phone-ip>:9090` and verify the host and certificate before signing in. The first certificate may be self-signed. Sign in as `admin` with the unique password from the workstation file `out/phone/admin-password`. Change it after login using `passwd` in the Cockpit terminal. The account is in the wheel group. Root login is locked and the SSH server is disabled.
+Connect Ethernet on a trusted LAN and look for the DHCP lease for `xperia`. The `admin` account has sudo access through the wheel group. Its unique initial password is in `out/phone/admin-password` on your workstation. Keep this file private and change the password with `passwd` after signing in.
+
+- **SSH** is enabled on port 22. Run `ssh admin@<phone-ip>`, replacing the placeholder with the DHCP address. To add your public key at build time, append `SSH_PUBLIC_KEY="$HOME/.ssh/id_ed25519.pub"` to your chosen `make phone` command. Password login remains available. The phone generates its own SSH host keys on first boot.
+- **Cockpit** is enabled at `https://<phone-ip>:9090`. Use the same account. The initial certificate may be self-signed.
+
+Verify the SSH host key or Cockpit certificate over a trusted channel before entering credentials. Check unexpected changes before reconnecting. Root login is locked.
 
 The local display starts the dashboard automatically under the separate unprivileged `dashboard` account. Anyone with physical access can operate its controls, including Wi-Fi sharing. Only display the Wi-Fi QR code to trusted people. The QR code contains the network password.
 

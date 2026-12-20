@@ -50,3 +50,30 @@ class BuildTests(unittest.TestCase):
             self.assertFalse(success('provision', line))
         self.assertFalse(success('check', b'XPERIA_CHECK_OK incomplete'))
         self.assertFalse(success('check', b'NO_XPERIA_CHECK_OK'))
+
+    def test_storage_selection(self):
+        with patch.dict('os.environ',clear=True):
+            self.assertEqual(build.selected_target(),'ufs')
+            self.assertIsNone(build.public_key())
+        for target in ('ufs','microsd','usb'):
+            with patch.dict('os.environ',TARGET=target.upper()):
+                self.assertEqual(build.selected_target(),target)
+        for target in ('','auto','/dev/sda','sd','usb '):
+            with patch.dict('os.environ',TARGET=target),self.assertRaises(ValueError):
+                build.selected_target()
+
+    def test_admin_key(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as d:
+            private=Path(d)/'guest'
+            public=private.with_suffix('.pub')
+            subprocess.run(['ssh-keygen','-q','-t','ed25519','-C','test','-N','','-f',private],
+                           check=True)
+            with patch.dict('os.environ',SSH_PUBLIC_KEY=str(private)),self.assertRaises(ValueError):
+                build.public_key()
+            with patch.dict('os.environ',SSH_PUBLIC_KEY=str(public)):
+                data=public.read_bytes()
+                self.assertEqual(build.public_key(),data)
+                public.write_bytes(data+data)
+                with self.assertRaises(ValueError):
+                    build.public_key()

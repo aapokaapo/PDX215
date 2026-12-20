@@ -1,4 +1,4 @@
-"""Create a checked USB Fedora filesystem and the matching ARM64 initramfs."""
+"""Create a checked Fedora filesystem and the matching ARM64 initramfs."""
 import fcntl
 import gzip
 import hashlib
@@ -42,7 +42,26 @@ def verify_firmware(directory):
     return files
 
 
-def make_overlay(work, files, password):
+def selected_target():
+    target = os.environ.get('TARGET','ufs').lower()
+    if target not in ('ufs','microsd','usb'):
+        raise ValueError('Choose TARGET=ufs (default), TARGET=microsd or TARGET=usb')
+    return target
+
+
+def public_key():
+    source = os.environ.get('SSH_PUBLIC_KEY')
+    if not source:
+        return None
+    data = Path(source).read_bytes().strip()
+    if (len(data)>16384 or b'\n' in data or b'\r' in data or b'\0' in data or
+            not data.startswith((b'ssh-', b'ecdsa-', b'sk-'))):
+        raise ValueError('SSH_PUBLIC_KEY must contain one OpenSSH public key')
+    sp.run(['ssh-keygen','-lf','-'],input=data+b'\n',check=True,stdout=sp.DEVNULL)
+    return data+b'\n'
+
+
+def make_overlay(work, files, password, key):
     hashed=sp.check_output(['openssl','passwd','-6','-stdin'],input=password+'\n',text=True)
     (work/'admin.hash').write_text('admin:'+hashed)
     overlay=work/'overlay.tar'
@@ -56,16 +75,20 @@ def make_overlay(work, files, password):
         for name,source in files.items():
             archive.add(source,'firmware/'+name)
         archive.add(work/'admin.hash','admin.hash')
+        if key:
+            (work/'admin.pub').write_bytes(key)
+            archive.add(work/'admin.pub','admin.pub')
     return overlay
 
 
-def make_ramdisk(work,files,identity):
+def make_ramdisk(work,files,identity,medium):
     tmp=work/'initramfs'
     tmp.mkdir()
     for name in ('proc','dev','sys','lib','newroot'):
         (tmp/name).mkdir()
     shutil.copy(host/'init',tmp/'init')
     (tmp/'root-id').write_bytes(identity.bytes)
+    (tmp/'root-target').write_text(medium+'\n')
     for name in ('qcom-refgen-regulator','pdx-display-boot','cirrus_cs40l2x'):
         module=name+'.ko'
         shutil.copy(build/'build/signed'/module,tmp/'lib'/module)
@@ -89,6 +112,9 @@ def make_ramdisk(work,files,identity):
 
 def prepare():
     os.umask(0o077)
+    target = selected_target()
+    key = public_key()
+    print('Fedora installation target:',target,flush=True)
     dest.mkdir(exist_ok=True)
     files=verify_firmware(Path(os.getenv('FIRMWARE') or bundle/'lib/firmware'))
     vm.run('sha256sum','-c','SHA256SUMS',cwd=build)
@@ -108,7 +134,7 @@ def prepare():
             stamp.write_text(recipe+' '+digest(cache))
         password=secrets.token_urlsafe(21)
         (work/'admin-password').write_text(password+'\n')
-        overlay=make_overlay(work,files,password)
+        overlay=make_overlay(work,files,password,key)
         fs=work/'fedora.ext4'
         vm.copy_root(cache,fs)
         identity=uuid.uuid4()
@@ -116,20 +142,22 @@ def prepare():
         vm.inject(fs,overlay,'/xperia-files.tar')
         vm.stage(fs,'provision',[])
         vm.run('e2fsck','-f','-n',fs)
-        ram=make_ramdisk(work,files,identity)
+        ram=make_ramdisk(work,files,identity,target)
         trial=work/'check.ext4'
         vm.copy_root(fs,trial)
-        vm.stage(trial,'check',['-initrd',ram])
+        vm.stage(trial,'check',['-initrd',ram],target=target)
+        (work/'target').write_text(target+'\n')
         for path in (vm.kernel,vm.kernel.with_suffix('.gz'),build/'pdx215.dtb',build/'linux-next.commit'):
             shutil.copyfile(path,work/path.name)
-        names=('Image','Image.gz','pdx215.dtb','linux-next.commit','initramfs.cpio.gz','fedora.ext4')
+        names=('target','Image','Image.gz','pdx215.dtb','linux-next.commit','initramfs.cpio.gz','fedora.ext4')
         (work/'SHA256SUMS').write_text(''.join(f'{digest(work/name)}  {name}\n' for name in names))
         # Never leave a stale Android image beside a new filesystem.
         for old in ('SHA256SUMS','boot.img','boot.img.sha256'):
             (dest/old).unlink(missing_ok=True)
         for name in (*names,'admin-password','SHA256SUMS'):
             (work/name).replace(dest/name)
-    print('Verified files in out/phone. Keep admin-password private.')
+    print(f'Verified {target} files in out/phone. No device has been written.')
+    print('Use admin for SSH and Cockpit. Keep admin-password private.')
 
 
 if __name__=='__main__':

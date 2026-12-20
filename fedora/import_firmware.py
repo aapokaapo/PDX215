@@ -2,9 +2,11 @@
 import os
 from pathlib import Path
 import subprocess as sp
-from fedora.build import bundle, verify_firmware
+from fedora.build import bundle, verify_firmware, selected_target, public_key
 
 def main():
+    selected_target()
+    public_key()
     directory = Path(os.getenv('FIRMWARE') or bundle/'lib/firmware')
     if not os.getenv('FIRMWARE') and not (bundle/'SHA256SUMS').exists():
         cmd=['python3','-B','kernel/phone.py','--adb','--firmware']

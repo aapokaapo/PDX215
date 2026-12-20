@@ -8,14 +8,14 @@ import tempfile
 import tarfile
 import hashlib
 
-from fedora.build import build, dest, digest
+from fedora.build import build, dest, digest, selected_target
 
 PAGE = 4096
 OFFSET = 0x04000000
 CAPACITY = 0x06000000
 STOCK = 'cfcdb904e217edf814dd37547ed43767bf67471bfeca7f15f0b1af2b5d2d78bf'
 CMD = ('console=tty0 quiet loglevel=3 logo.nologo rdinit=/init clk_ignore_unused '
-       'pd_ignore_unused msm.separate_gpu_kms=1 systemd.zram=0')
+       'pd_ignore_unused msm.separate_gpu_kms=1 systemd.gpt_auto=0 systemd.zram=0')
 
 
 def require(ok, reason):
@@ -24,7 +24,7 @@ def require(ok, reason):
 
 
 def verify_stock(stock):
-    require(stock.is_file(), 'Supply a matching stock boot image or Sony boot SIN. See README.md.')
+    require(stock.is_file(), 'Supply a matching stock boot image or Sony boot SIN. See docs/install.md.')
     if stock.suffix.lower()=='.sin':
         require(digest(stock)=='07d1247d03b55d77939344782ce4e79e10c331518cf1e86837c31cacd0efae8e',
                 'Unexpected stock SIN')
@@ -66,6 +66,9 @@ def validate_layout(raw,kernel,dtb,ram):
 def package():
     os.umask(0o077)
     sp.run(['sha256sum','-c','SHA256SUMS'],cwd=dest,check=True)
+    target = selected_target()
+    require((dest/'target').read_text() == target+'\n', 'installation target mismatch')
+    print('Selected Fedora root:',target)
     sp.run(['sha256sum','-c','SHA256SUMS'],cwd=build,check=True)
     require((dest/'linux-next.commit').read_bytes()==Path('kernel/linux-next.commit').read_bytes(),
             'source revision mismatch')

@@ -10,12 +10,23 @@ test "$(cat /sys/block/vda/serial)" = xperia-build
 work=$(mktemp -d /run/pdx.XXXXXXXX)
 cd "$work"
 python3 -I -c "import tarfile; tarfile.open('/xperia-files.tar', mode='r|').extractall(filter='data')"
-rpm -q cockpit cockpit-system NetworkManager-wifi podman
+rpm -q cockpit cockpit-system NetworkManager-wifi podman openssh-server openssh-clients
 groupadd --system pdx-dashboard
 useradd -m -u 1000 -G pdx-dashboard dashboard
 useradd -m -G wheel -s /bin/bash admin
 chpasswd -e < admin.hash
 passwd -l root
+# The pinned Minimal image ships OpenSSH. Never provision a shared host identity.
+install -d -m755 /etc/ssh/sshd_config.d
+cat >/etc/ssh/sshd_config.d/10-xperia.conf <<'SSH'
+PermitRootLogin no
+PasswordAuthentication yes
+PubkeyAuthentication yes
+SSH
+if [[ -f admin.pub ]]; then
+    install -d -m700 -o admin -g admin /home/admin/.ssh
+    install -m600 -o admin -g admin admin.pub /home/admin/.ssh/authorized_keys
+fi
 install -Dm755 pdx-dashboard /usr/local/bin/pdx-dashboard
 install -Dm644 dashboard-languages.tsv /usr/local/share/pdx-dashboard/dashboard-languages.tsv
 install -d /usr/local/libexec
@@ -37,14 +48,14 @@ cp -r firmware/. /usr/lib/firmware/
 : >/etc/fstab
 touch /etc/xperia-root
 echo xperia >/etc/hostname
-systemctl --root=/ disable sshd.service
-systemctl --root=/ mask sshd.socket
+systemctl --root=/ enable sshd.service
 systemctl --root=/ mask initial-setup.service
 systemctl --root=/ set-default multi-user.target
 echo "Enabling services"
 systemctl --root=/ enable NetworkManager.service cockpit.socket getty@tty1.service pdx-touch.service pdx-keys.service pdx-thermal.service
 if rpm -q firewalld >/dev/null; then
     firewall-offline-cmd --add-service=cockpit
+    firewall-offline-cmd --add-service=ssh
 fi
 # Check the installer outputs on the target architecture, without a display.
 cd /

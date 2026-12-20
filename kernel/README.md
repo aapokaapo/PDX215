@@ -1,6 +1,6 @@
 # ARM64 kernel
 
-The reviewed ARM64 configuration selects Qualcomm and keeps the devices needed for the QEMU virt guest. The build rejects duplicate configuration keys, checks the initial state of both DSI hosts and verifies the inherited Sagami device states. Use the same [configuration check](check-config.sh) for diagnostic builds.
+The reviewed ARM64 configuration targets Qualcomm. The build rejects duplicate configuration keys, checks the initial state of both DSI hosts and verifies the inherited Sagami device states. Use the same [configuration check](check-config.sh) for diagnostic builds.
 
 
 For a sparse checkout, select this directory with `git sparse-checkout set kernel`. The top-level Makefile is included. From the repository root run `make` for the kernel and DTB or `make modules` for the matching signed display, regulator and haptic modules. A kernel build alone needs neither a phone nor Fedora userspace.
@@ -17,4 +17,4 @@ The build resolves [the pinned commit](linux-next.commit) against the tags adver
 
 Verify the result with `(cd out/standalone && sha256sum -c SHA256SUMS)`. The kernel is `build/arch/arm64/boot/Image.gz`, the board tree is `pdx215.dtb` and the optional modules are in `build/signed`. Keep the signing key private. Never mix kernels and modules across builds.
 
-The raw kernel cannot be flashed as an Android image. For a full checkout see [the phone guide](../README.md).
+The raw kernel cannot be flashed as an Android image. For a full checkout see [the phone guide](../docs/install.md).
