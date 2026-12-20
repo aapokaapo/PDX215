@@ -33,7 +33,7 @@ install -d /usr/local/libexec
 install -Dm644 pdx-routing.conf /etc/NetworkManager/conf.d/20-xperia-routing.conf
 install -d -m700 /etc/NetworkManager/system-connections
 install -Dm644 wifi.sha256 /usr/local/share/pdx-wifi.sha256
-install -m755 pdx-touch pdx-device pdx-wifi pdx-wifi-share dashboard-blit.so /usr/local/libexec
+install -m755 pdx-touch pdx-device pdx-wifi pdx-wifi-share pdx-install-vpn dashboard-blit.so /usr/local/libexec
 install -m755 pdx-keys pdx-led /usr/bin
 install -m755 brightness.sh /usr/bin/pdx-brightness
 install -m644 pdx-idle.conf pdx-keys.sh /etc
@@ -55,7 +55,7 @@ systemctl --root=/ enable sshd.service
 systemctl --root=/ mask initial-setup.service
 systemctl --root=/ set-default multi-user.target
 echo "Enabling services"
-systemctl --root=/ enable NetworkManager.service ModemManager.service pdx-wifi.service pdx-network-labels.service cockpit.socket getty@tty1.service pdx-touch.service pdx-keys.service pdx-thermal.service
+systemctl --root=/ enable NetworkManager.service ModemManager.service pdx-install-vpn.service pdx-wifi.service pdx-network-labels.service cockpit.socket getty@tty1.service pdx-touch.service pdx-keys.service pdx-thermal.service
 if rpm -q firewalld >/dev/null; then
     firewall-offline-cmd --add-service=cockpit
     firewall-offline-cmd --add-service=ssh

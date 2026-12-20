@@ -1,0 +1,67 @@
+#!/usr/bin/bash
+# Only a first-install request from the paired USB installer enables this job.
+set -euo pipefail
+export LC_ALL=C.UTF-8
+request=/etc/pdx-vpn-install
+[[ -f $request && ! -L $request ]] || exit 0
+mapfile -t selection <"$request"
+(( ${#selection[@]} >= 1 && ${#selection[@]} <= 3 )) || exit 1
+declare -A chosen=()
+packages=()
+for option in "${selection[@]}"; do
+    case "$option" in
+        zerotier) packages+=(zerotier-one) ;;
+        wireguard) packages+=(wireguard-tools) ;;
+        tailscale) packages+=(tailscale) ;;
+        *) echo "Invalid VPN selection" >&2; exit 1 ;;
+    esac
+    [[ ! -v chosen[$option] ]] || exit 1
+    chosen[$option]=1
+done
+
+# A missing network must leave the request intact for retry.
+nm-online -q --timeout=90
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+repo() {
+    local id=$1 package=$2 url=$3 key=$4 digest=$5 check=$6
+    local pub=/etc/pki/rpm-gpg/RPM-GPG-KEY-xperia-$id config=/etc/yum.repos.d/xperia-$id.repo
+    curl -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 -o "$tmp/key" "$key"
+    echo "$digest  $tmp/key" | sha256sum --quiet -c -
+    cat >"$tmp/repo" <<REPO
+[xperia-$id]
+name=$id for Fedora
+baseurl=$url
+enabled=1
+includepkgs=$package
+gpgcheck=1
+repo_gpgcheck=$check
+gpgkey=file://$pub
+skip_if_unavailable=1
+REPO
+    # Never overwrite a local change when retrying a failed install.
+    for pair in "key:$pub" "repo:$config"; do
+        dest=${pair#*:}
+        if [[ -e $dest || -L $dest ]]; then
+            [[ ! -L $dest ]] && cmp -s "$tmp/${pair%%:*}" "$dest" || return 1
+        else
+            install -m644 "$tmp/${pair%%:*}" "$dest"
+        fi
+    done
+    restorecon "$pub" "$config"
+}
+
+if [[ -v chosen[zerotier] ]]; then
+    repo zerotier zerotier-one 'https://download.zerotier.com/redhat/fc/$releasever' \
+        'https://raw.githubusercontent.com/zerotier/ZeroTierOne/main/doc/contact%40zerotier.com.gpg' \
+        bc3e1dc91a891aab76d730c3683b3b93515fe52cda4f83980c8694fa782fba3c 0
+fi
+if [[ -v chosen[tailscale] ]]; then
+    repo tailscale tailscale 'https://pkgs.tailscale.com/stable/fedora/$basearch' \
+        'https://pkgs.tailscale.com/stable/fedora/repo.gpg' \
+        53c6f7dfbd774839d9f37e6c5022ba952108aba9a0e556a56f292a9eb605d7cf 1
+fi
+
+dnf -y --setopt=gpgcheck=True --setopt=install_weak_deps=False install "${packages[@]}"
+rpm -q "${packages[@]}"
+unlink "$request"

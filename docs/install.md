@@ -141,7 +141,7 @@ make install
 ```
 
 1. Check the printed destination against `out/phone/target`. This was fixed at build time. Type the exact confirmation shown, such as `INSTALL microsd`. You cannot override it with a different target at transfer time.
-2. Choose a [network preference](#network-preference). The workstation checks the build and connects to the matching installer automatically. Keep the installation key, boot image and admin password private. The transfer checks both peers and the image digest. The USB link carries the network settings **without encryption**. Use only a trusted direct connection.
+2. Choose a [network preference](#network-preference) and [optional VPN software](#optional-vpn-software). The workstation checks the build and connects to the matching installer automatically. Keep the installation key, boot image and admin password private. The transfer checks both peers and the image digest. The USB link carries the network settings **without encryption**. Use only a trusted direct connection.
 3. Wait for verification in phone RAM. The phone allows up to five minutes for a USB connection and 30 minutes for the transfer once connected. The workstation finishing means the transfer succeeded. **The phone still needs to write Fedora.**
 4. Follow the destination instructions below. Check the on-screen device, start offset (512-byte sectors), capacity and partition UUID where present. **Press and release Volume Up within 60 seconds only if the destination is correct.** To cancel, wait without pressing it. If the screen is unreadable or anything differs, let it cancel.
 5. Keep the phone powered and leave the destination connected. The phone writes and verifies the image, saves the network settings and starts Fedora. Interrupting a write can destroy the previous data even if verification fails.
@@ -158,6 +158,23 @@ The destination must hold at least 7 GiB (7,516,192,768 bytes). The filesystem s
 | `auto` | Add no credentials. Available routes default to Ethernet, then Wi-Fi, then mobile. |
 
 If the modem is unprovisioned, select Wi-Fi or supply the fallback SSID and passphrase. The fallback keeps a local Wi-Fi route while mobile data has priority for Internet traffic. A carrier may block inbound SSH and Cockpit even when mobile Internet works. See [network management](../fedora/README.md#network-management) to adjust the preference later.
+
+### Optional VPN software
+
+After the network prompt, `make install` asks which packages to install. Select any combination using numbers or names separated by commas or spaces. Names are case-insensitive.
+
+| Input | Packages requested |
+| --- | --- |
+| Enter or `none` | None (default) |
+| `all` | ZeroTier, WireGuard and Tailscale |
+| `1` | ZeroTier One |
+| `2` | WireGuard tools |
+| `3` | Tailscale |
+| `1,3` or `zerotier tailscale` | ZeroTier One and Tailscale |
+
+The USB installation works offline. On first boot Fedora downloads selected packages and dependencies over the available Internet connection. **Mobile data charges may apply.** Selecting ZeroTier or Tailscale adds that vendor's package repository. With no selection the installer adds no vendor repositories and makes no VPN downloads. The kernel includes WireGuard and TUN support independently of this choice.
+
+The installer does not join any network, supply VPN credentials or configure tunnels. See [first-boot package status and setup](../fedora/README.md#optional-vpn-software).
 
 ### Internal UFS
 

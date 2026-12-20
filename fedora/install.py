@@ -46,6 +46,29 @@ def network():
     raise ValueError('Unknown network preference')
 
 
+VPN_APPS = ('ZeroTier', 'WireGuard', 'Tailscale')
+
+
+def choose_vpns():
+    print('Optional VPN software')
+    for index, name in enumerate(VPN_APPS, 1):
+        print(f'  {index}. {name}')
+    print('Fedora downloads selected packages on first boot. Mobile data charges may apply.')
+    print('ZeroTier and Tailscale use their vendor repositories. No VPN networks are joined.')
+    choices = {str(i): name.lower() for i, name in enumerate(VPN_APPS, 1)}
+    choices.update({name.lower(): name.lower() for name in VPN_APPS})
+    while True:
+        reply = input('Choose all, none, or numbers/names such as 1,3 [none]: ').strip().lower()
+        if reply in ('', 'none'):
+            return []
+        if reply == 'all':
+            return [name.lower() for name in VPN_APPS]
+        items = re.split(r'[,\s]+', reply)
+        if all(item in choices for item in items):
+            return list(dict.fromkeys(choices[item] for item in items))
+        print('Invalid selection. Use all, none, or one or more items from the list.')
+
+
 def usb_device(serial, root=Path('/sys/class/tty')):
     devices = []
     for path in root.glob('ttyACM*'):
@@ -148,6 +171,10 @@ def main():
     if input(f'Type INSTALL {target} to continue: ') != 'INSTALL '+target:
         raise ValueError('Cancelled')
     settings = network()
+    selected = choose_vpns()
+    if selected:
+        settings['vpns'] = selected
+    print('VPN software:', ', '.join(n for n in VPN_APPS if n.lower() in selected) or 'none')
     print('Waiting for the matching Xperia installer on USB…', flush=True)
     for _ in range(120):
         dev = usb_device(serial)

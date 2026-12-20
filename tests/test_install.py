@@ -128,7 +128,7 @@ class InstallerTests(unittest.TestCase):
                 proof = hmac.digest(key, ('phone:'+session).encode(), 'sha256').hex()
                 port.write(f'{nonce} {proof}\n'.encode())
                 signature, body = port.line().split(' ', 1)
-                self.assertEqual(body, '{"mode":"auto"}')
+                self.assertEqual(body, '{"mode":"auto","vpns":["zerotier","tailscale"]}')
                 message = 'install:'+session+':'+body
                 self.assertEqual(signature, hmac.digest(key,message.encode(),'sha256').hex())
                 port.write(b'READY\n')
@@ -147,9 +147,21 @@ class InstallerTests(unittest.TestCase):
                 with patch('builtins.input', return_value='INSTALL ufs'), self.assertRaises(ValueError):
                     install.main()
                 lookup.assert_not_called()
-                with ThreadPoolExecutor(1) as pool, patch('builtins.input', side_effect=['INSTALL usb','auto']):
+                with ThreadPoolExecutor(1) as pool, patch('builtins.input', side_effect=['INSTALL usb','auto','1,3']):
                     peer = pool.submit(phone)
                     install.main()
                     peer.result(timeout=5)
                 lookup.assert_called_once_with(image[1128:1144].hex())
                 self.assertIn('awaiting confirmation',output.getvalue())
+
+    def test_vpn_selection(self):
+        names = ['zerotier', 'wireguard', 'tailscale']
+        for mask in range(8):
+            items = [i for i in range(3) if mask & (1<<i)]
+            reply = ', '.join(str(i+1) for i in items)
+            with patch('builtins.input', return_value=reply), patch('sys.stdout', new_callable=io.StringIO):
+                self.assertEqual(install.choose_vpns(), [names[i] for i in items])
+        for answers,want in [(['ALL'], names), (['none'], []),
+                             (['1,4','all,2','--repo','ZeroTier 1 TAILSCALE'], [names[0],names[2]])]:
+            with patch('builtins.input', side_effect=answers), patch('sys.stdout', new_callable=io.StringIO):
+                self.assertEqual(install.choose_vpns(), want)

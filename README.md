@@ -30,7 +30,7 @@ After setup, choose **one** command. The target selects where Fedora will run. B
 
 **Back up the phone first.** Installing Fedora on UFS destroys the contents of Android userdata. Bootloader unlocking can erase data even with removable storage. Keep the matching `boot.img` and `fedora.ext4` together. Every build creates a new filesystem UUID and admin password.
 
-After the [recovery and image checks](docs/install.md#check-the-bootloader), **flash only `boot_a`**, reboot with the cable attached and run **`make install`**. Choose Wi-Fi (default), experimental mobile data, Ethernet or automatic routing. The phone verifies the transfer in RAM before asking for Volume Up confirmation. For a USB drive, swap the cable for the drive when prompted. The [installer and network options](docs/install.md#install-fedora) explain the hardware requirements and limits.
+After the [recovery and image checks](docs/install.md#check-the-bootloader), **flash only `boot_a`**, reboot with the cable attached and run **`make install`**. Choose Wi-Fi (default), experimental mobile data, Ethernet or automatic routing. You can also select [ZeroTier, WireGuard and Tailscale](docs/install.md#optional-vpn-software) individually or together. The default skips all three. The phone verifies the transfer in RAM before asking for Volume Up confirmation. For a USB drive, swap the cable for the drive when prompted. The [installer and network options](docs/install.md#install-fedora) explain the hardware requirements and limits.
 
 Use [SSH or Cockpit](fedora/README.md#first-sign-in) to manage Fedora. Both are enabled. Keep `out/` and `stock/` private. They can contain firmware, credentials and signing keys.
 

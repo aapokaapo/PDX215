@@ -1,0 +1,18 @@
+[Unit]
+Description=Install VPN software selected during Xperia setup
+After=NetworkManager.service
+Wants=NetworkManager.service
+ConditionPathExists=/etc/pdx-vpn-install
+StartLimitIntervalSec=1h
+StartLimitBurst=3
+
+[Service]
+Type=exec
+ExecStartPre=/usr/sbin/restorecon /etc/pdx-vpn-install
+ExecStart=/usr/local/libexec/pdx-install-vpn
+Restart=on-failure
+RestartSec=5min
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

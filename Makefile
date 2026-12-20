@@ -28,7 +28,7 @@ install:
 
 test-installer:
 	cd installer && go test ./...
-	python3 -B -m unittest tests.test_install
+	python3 -B -m unittest tests.test_install tests.test_vpn
 
 test-install: test-installer
 	python3 -B -m tests.install_vm

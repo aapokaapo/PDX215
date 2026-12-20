@@ -27,6 +27,7 @@ bundle = root/'device/android/bundle'
 inputs = ('pdx-dashboard dashboard-languages.tsv pdx-touch pdx-wifi-share '
           'pdx-idle.conf pdx-keys.conf 90-pdx-dashboard.rules pdx-keys.service '
           'pdx-poweroff.service pdx-poweroff.path pdx-touch.service pdx-thermal.service '
+          'pdx-install-vpn pdx-install-vpn.service '
           'pdx-led dashboard.conf pdx-wifi pdx-wifi.service pdx-network-labels.service pdx-routing.conf').split()
 
 

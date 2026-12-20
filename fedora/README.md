@@ -23,6 +23,19 @@ Wi-Fi setup creates a random local MAC address per installation for scanning and
 
 If Wi-Fi is missing check `systemctl status pdx-wifi` and `sudo journalctl -b -u pdx-wifi -u NetworkManager`. The service checks the Sony firmware before enabling the radio once per boot. For [experimental mobile data](../docs/advanced.md#cellular-data-experimental), check `mmcli -L` before troubleshooting the APN. The supplied profile requires a provisioned modem and an unlocked SIM.
 
+## Optional VPN software
+
+The [USB installer](../docs/install.md#optional-vpn-software) records your selection for the first Fedora boot. The background service installs only the selected applications and their dependencies. [WireGuard tools](https://packages.fedoraproject.org/pkgs/wireguard-tools/wireguard-tools/) come from Fedora. [ZeroTier](https://www.zerotier.com/download/) and [Tailscale](https://pkgs.tailscale.com/stable/fedora/tailscale.repo) use their respective HTTPS repositories. Each added repository is restricted to that application's package and remains available for updates. The helper checks the downloaded signing key against a pinned digest and DNF checks RPM signatures.
+
+Check progress with `sudo journalctl -b -u pdx-install-vpn.service`. A successful installation removes `/etc/pdx-vpn-install`. If a download fails, the request remains for retry after five minutes, with up to three starts per hour. If the limit is reached, the next boot tries again. Once Internet access is available you can also retry manually.
+
+```sh
+sudo systemctl reset-failed pdx-install-vpn.service
+sudo systemctl start pdx-install-vpn.service
+```
+
+When ready, enable only the services you want to use. For ZeroTier run `sudo systemctl enable --now zerotier-one`, then join your own network. For Tailscale run `sudo systemctl enable --now tailscaled`, then `sudo tailscale up` to sign in. For WireGuard, configure your own tunnel in NetworkManager or with `wg-quick`. No keys, peers or network IDs are included.
+
 ## Settings
 
 Swipe between pages. Settings defaults to English and provides language, orientation, sensor groups, brightness, dimming and screen timeout controls. Tap the Fedora, Linux and Dashboard row to open **System information**. It shows the OS release, CPU architecture, running kernel release and build, Python version and display language. The dashboard identifier is the first 12 hexadecimal characters of the running script's SHA-256 digest. Compare it with `sha256sum /usr/local/bin/pdx-dashboard` on the phone.

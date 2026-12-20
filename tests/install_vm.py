@@ -86,6 +86,11 @@ def trial(folder, target, settings):
                 if any(field not in profile for field in (b'route-metric=50', b'home-only=true',
                                                          b'apn='+settings['apn'].encode())):
                     raise RuntimeError('Missing mobile settings')
+            request = sp.check_output(['debugfs','-R','cat /etc/pdx-vpn-install',fs],
+                                      stderr=sp.DEVNULL)
+            expected = ''.join(app+'\n' for app in settings.get('vpns',[])).encode()
+            if request != expected:
+                raise RuntimeError('Unexpected VPN software request on installed root')
             print(f'Verified {target} installation and first-boot profiles on a disposable disk')
         finally:
             if guest.poll() is None:
@@ -101,6 +106,8 @@ if __name__=='__main__':
             (work/name).symlink_to((build.dest/name).resolve(strict=True))
         target = (build.dest/'target').read_text().strip()
         profile = dict(mode='wifi',ssid='Xperia guest',password='temporary guest test')
+        if target == 'ufs':
+            profile.update(vpns=['zerotier','wireguard'])
         if target == 'usb':
             profile.update(mode='mobile',apn='provider.test')
         trial(work,target,profile)

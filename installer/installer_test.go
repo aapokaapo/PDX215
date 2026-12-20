@@ -129,3 +129,32 @@ func TestMobileWithLocalWifi(t *testing.T) {
 		t.Fatal("accepted incomplete fallback profile")
 	}
 }
+
+func TestVPNRequest(t *testing.T) {
+	for _, raw := range []string{`["unknown"]`, `["tailscale","tailscale"]`, `["wireguard\nzerotier"]`, `["--repo"]`, `"all"`} {
+		if _, err := network([]byte(`{"mode":"auto","vpns":` + raw + `}`)); err == nil {
+			t.Fatalf("accepted %s", raw)
+		}
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "pdx-vpn-install")
+	if err := saveSettings(dir, settings{Mode: "auto"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("unexpected install request")
+	}
+	p, err := network([]byte(`{"mode":"auto","vpns":["wireguard","zerotier"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saveSettings(dir, p, ""); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "wireguard\nzerotier\n" {
+		t.Fatal("wrong request")
+	}
+	if err := saveSettings(dir, p, ""); err == nil {
+		t.Fatal("overwriting request")
+	}
+}

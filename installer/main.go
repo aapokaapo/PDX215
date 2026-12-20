@@ -14,13 +14,23 @@ import (
 	"syscall"
 )
 
-type settings struct{ Mode, SSID, Password, APN string }
+type settings struct {
+	Mode, SSID, Password, APN string
+	VPNs                      []string
+}
 
 func network(body []byte) (settings, error) {
 	var p settings
 	invalid := errors.New("invalid network options")
 	if json.Unmarshal(body, &p) != nil {
 		return p, invalid
+	}
+	seen := make(map[string]bool)
+	for _, app := range p.VPNs {
+		if seen[app] || (app != "zerotier" && app != "wireguard" && app != "tailscale") {
+			return p, invalid
+		}
+		seen[app] = true
 	}
 	if p.Mode == "wifi" || (p.Mode == "mobile" && (p.SSID != "" || p.Password != "")) {
 		if len(p.SSID) < 1 || len(p.SSID) > 32 || !regexp.MustCompile(`^[ -~]{8,63}$`).MatchString(p.Password) {
@@ -96,8 +106,23 @@ func configure() error {
 		return err
 	}
 	mac[0] = (mac[0] | 2) & 0xfe
-	for name, text := range configFiles(p, fmt.Sprintf("%02X:%02X:%02X:%02X:%02X:%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5])) {
-		path := filepath.Join("/newroot/etc/NetworkManager", name)
+	err = saveSettings("/newroot/etc", p, fmt.Sprintf("%02X:%02X:%02X:%02X:%02X:%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]))
+	if err != nil {
+		return err
+	}
+	return os.Remove("/network-request")
+}
+
+func saveSettings(etc string, p settings, mac string) error {
+	files := make(map[string]string)
+	for name, text := range configFiles(p, mac) {
+		files[filepath.Join("NetworkManager", name)] = text
+	}
+	if len(p.VPNs) > 0 {
+		files["pdx-vpn-install"] = strings.Join(p.VPNs, "\n") + "\n"
+	}
+	for name, text := range files {
+		path := filepath.Join(etc, name)
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if err != nil {
 			return err
@@ -112,7 +137,7 @@ func configure() error {
 			return err
 		}
 	}
-	return os.Remove("/network-request")
+	return nil
 }
 
 func run() error {

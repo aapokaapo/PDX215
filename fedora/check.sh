@@ -11,6 +11,14 @@ case "$XPERIA_TEST_TARGET:$root" in
 esac
 test "$(blockdev --getro "$root")" = 0
 echo "Verified $XPERIA_TEST_TARGET root $root"
+systemctl is-enabled --quiet pdx-install-vpn.service
+test -x /usr/local/libexec/pdx-install-vpn
+test ! -e /etc/pdx-vpn-install
+test -c /dev/net/tun
+ip link add dev vpncheck type wireguard
+ip link delete dev vpncheck
+ip -4 rule list | grep -qw main
+ip -6 rule list | grep -qw main
 systemctl is-enabled --quiet pdx-wifi.service
 systemctl is-enabled --quiet ModemManager.service
 (cd /usr/lib/firmware/ath11k/WCN6855/hw1.1 && sha256sum --quiet -c /usr/local/share/pdx-wifi.sha256)
