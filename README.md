@@ -1,6 +1,13 @@
 # Fedora on the Sony Xperia 1 III
 
-Experimental build for **PDX215, XQ-BC52 only**. Build a pinned ARM64 Linux kernel by itself, or build a matching kernel, initramfs and Fedora Minimal filesystem with a touchscreen dashboard and Cockpit. The tools run on a Linux workstation. Unlocking and flashing are manual steps. The installer writes Fedora only after confirmation on both the workstation and the phone.
+Experimental Fedora Minimal ARM64 installer and touchscreen dashboard for
+**PDX215, XQ-BC52 only**. SSH and Cockpit are enabled. The installer writes
+Fedora only after confirmation on both the workstation and the phone.
+
+The board kernel lives in [linux-sony-pdx215](https://github.com/aapokaapo/linux-sony-pdx215). For Debian,
+postmarketOS or another distribution, start with that repository. This
+checkout fetches the [pinned board revision](boot/kernel.commit) automatically.
+Both repositories require Git read access while private.
 
 ![Dashboard showing CPU history, memory, storage and network traffic](docs/images/overview.png)
 
@@ -10,8 +17,8 @@ Experimental build for **PDX215, XQ-BC52 only**. Build a pinned ARM64 Linux kern
 
 | Command from the repository root | Result |
 | --- | --- |
-| `make` | Kernel and device tree only. See [kernel setup](kernel/README.md). |
-| `make modules` | Also build and sign the display, regulator and haptic drivers. |
+| `make` | Build only the [kernel and DTB](https://github.com/aapokaapo/linux-sony-pdx215). |
+| `make modules` | Prepare the kernel bundle with the three signed early drivers and headers. |
 | `make prepare` | Prepare the Fedora filesystem and matching initramfs. |
 | `make phone` | Prepare Fedora and package `boot.img` after the recovery checks. |
 | `make install` | After flashing, send the matching Fedora image and network settings over USB. |
@@ -42,6 +49,18 @@ Use [SSH or Cockpit](fedora/README.md#first-sign-in) to manage Fedora. Both are 
 | HEVC hardware encoding (experimental) | Qualcomm Venus encoded 720p and 1080p test video. The 1080p test decoded all 250 frames at 25 fps. | The matching Sony VPU firmware and FFmpeg with `hevc_v4l2m2m`. |
 
 These results come from a development handset. A fresh Fedora installation needs additional setup. See [hardware test results and prerequisites](docs/advanced.md#physical-device-tests).
+
+## Source layout
+
+| Directory | Purpose |
+| --- | --- |
+| [dashboard](dashboard/) | Touch interface, translations, rendering and tests |
+| [firmware](firmware/) | Read-only phone import and approved firmware hashes |
+| [boot](boot/) | Early userspace, device checks and boot image settings |
+| [fedora](fedora/) | Root filesystem preparation, image verification and setup |
+| [systemd](systemd/) | Services, paths and login settings |
+| [installer](installer/) | ARM64 RAM installer and USB transfer |
+| [scripts](scripts/) | Kernel checkout, compilation and manual flashing checks |
 
 ## Dashboard
 

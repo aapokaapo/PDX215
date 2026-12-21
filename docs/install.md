@@ -23,7 +23,7 @@ The workstation needs Internet access for the build. The phone can complete inst
 
 ## Workstation setup
 
-Use a normal user account, a path without spaces and at least 35 GiB of free space. On Fedora install Git, then install the [kernel dependencies](../kernel/README.md) and the additional tools below. Use a full checkout.
+Use a normal user account, a path without spaces and at least 35 GiB of free space. On Fedora install Git, then install the [kernel dependencies](https://github.com/aapokaapo/linux-sony-pdx215/blob/main/docs/distributions.md#build-host) and the additional tools below. Use a full checkout.
 
 ```sh
 git clone https://github.com/aapokaapo/PDX215.git
@@ -33,6 +33,12 @@ python3 -m venv --system-site-packages .venv
 . .venv/bin/activate
 python3 -m pip install dtschema
 ```
+
+Git needs access to [both repositories](https://github.com/aapokaapo/linux-sony-pdx215). For a private checkout
+use an authenticated Git credential helper. With GitHub CLI you can run
+`gh auth login` and `gh auth setup-git` before cloning. To use SSH for
+the board repository set `export KERNEL_REPO=git@github.com:aapokaapo/linux-sony-pdx215.git`.
+Never put credentials in the repository URL.
 
 Activate the environment again when opening another shell. For the kernel and device tree alone run `make`. Neither file can be flashed directly to boot_a. See the [advanced guide](advanced.md) for build diagnostics.
 
@@ -57,7 +63,7 @@ adb -s "$SERIAL" shell getprop ro.product.model
 make firmware
 ```
 
-Verify XQ-BC52 before importing. The importer reads the [listed firmware files](../kernel/firmware.sha256) without root and caches the verified result locally. The phone build also runs the importer if needed. If Android denies access, extract the matching files from your own firmware, preserve their relative paths and set `export FIRMWARE=/absolute/path/to/lib/firmware`. The same hashes must pass. Never use another handset's calibration data.
+Verify XQ-BC52 before importing. The importer reads the [listed firmware files](../firmware/firmware.sha256) without root and caches the verified result locally. The phone build also runs the importer if needed. If Android denies access, extract the matching files from your own firmware, preserve their relative paths and set `export FIRMWARE=/absolute/path/to/lib/firmware`. The same hashes must pass. Never use another handset's calibration data.
 
 The supported stock reference is XQ-BC52 Customized EEA **61.2.A.0.472A**. Place its original 96 MiB raw boot image at `stock/boot.img` or exactly one matching `boot_*.sin` under `stock/`. You can instead set `RECOVERY_BOOT` to the absolute path of the original image or SIN. Keep a separate verified raw backup for restoration. The packager checks the stock hash and header. A SIN archive cannot be flashed as a raw boot image.
 
@@ -106,7 +112,7 @@ The build downloads the pinned kernel and signed Fedora base, prepares Fedora an
 Verify all outputs **before** installing Fedora. Run these commands again immediately before flashing.
 
 ```sh
-cmp kernel/linux-next.commit out/phone/linux-next.commit &&
+cmp boot/kernel.commit out/phone/source.commit &&
 (cd out/phone && cat target && sha256sum -c SHA256SUMS && sha256sum -c boot.img.sha256) &&
 test "$(stat -c %s out/phone/boot.img)" -le 100663296 &&
 blkid -p -s TYPE -s UUID out/phone/fedora.ext4
@@ -118,7 +124,12 @@ Stop on failure. Confirm the printed target matches your choice and record the e
 
 Fully charge the phone. For microSD, insert the dedicated card in the powered-off phone first. For external USB, leave the drive disconnected until the phone has received Fedora. Keep your backups separate from all installation media.
 
-Return to fastboot. Repeat [all bootloader checks](#check-the-bootloader) using the connected phone's serial and [verify the paired files](#build-bootimg) again. Confirm A is still active, the image fits and the recovery route remains available. Flash only the Android boot image.
+Return to fastboot. Optionally run `scripts/flash.sh "$FB"` to check the
+selected device and build without writing. Add `--write` only after all
+recovery checks to flash boot_a with interactive confirmation, or use the
+manual commands below. Choose one method. Reboot separately after success.
+
+Repeat [all bootloader checks](#check-the-bootloader) using the connected phone's serial and [verify the paired files](#build-bootimg) again. Confirm A is still active, the image fits and the recovery route remains available. Flash only the Android boot image.
 
 ```sh
 fastboot -s "$FB" flash boot_a out/phone/boot.img

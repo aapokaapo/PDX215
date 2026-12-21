@@ -32,3 +32,6 @@ known_hosts
 *.ext4
 *.btrfs
 /.venv/
+/mkosi.output/
+/mkosi.cache/
+/mkosi.local.conf

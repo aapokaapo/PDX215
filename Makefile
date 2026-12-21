@@ -2,24 +2,23 @@
 .PHONY: install test-install test-installer kernel check modules firmware prepare phone test test-dashboard
 
 kernel:
-	./kernel/build.sh
+	+./scripts/fetch-kernel.sh kernel
 
 modules:
-	./kernel/build.sh --modules
+	+./scripts/fetch-kernel.sh bundle
 
 check:
-	./kernel/build.sh --check
-	python3 -B -m unittest kernel.tests.test_phone
+	+./scripts/fetch-kernel.sh check
+	python3 -B -m unittest charge.tests.test_policy
 
 # Export a shell environment path, never interpolate an ADB serial into shell code.
 TARGET ?= ufs
 export FIRMWARE SERIAL RECOVERY_BOOT TARGET SSH_PUBLIC_KEY
 firmware:
-	python3 -B -m fedora.import_firmware
+	./scripts/extract-firmware.sh
 
 prepare: firmware
-	./kernel/build.sh --modules
-	python3 -B tools/check-graph.py
+	+./scripts/fetch-kernel.sh bundle
 	./fedora/prepare-fedora.sh
 	python3 -B -m fedora.build
 
@@ -36,19 +35,19 @@ test-install: test-installer
 phone: prepare
 	python3 -B -m boot.package
 
-test: check
-	python3 -B -m unittest charge.tests.test_policy charge.tests.test_setting tests.test_build
+test:
+	python3 -B -m unittest firmware.tests.test_phone charge.tests.test_setting tests.test_build tests.test_kernel tests.test_flash
 	@mkdir -p out/tests
 	$(CC) -I. -O2 -Wall -Wextra -Werror tests/storage.c -o out/tests/storage
 	./out/tests/storage
 
 test-dashboard:
-	python3 -B fedora/tests/test-settings.py
-	python3 -B fedora/tests/test-language.py
-	python3 -B fedora/tests/test-charge.py
-	python3 -B fedora/tests/test-dashboard.py
-	python3 -B fedora/tests/test-touch.py
+	python3 -B dashboard/tests/test-settings.py
+	python3 -B dashboard/tests/test-language.py
+	python3 -B dashboard/tests/test-charge.py
+	python3 -B dashboard/tests/test-dashboard.py
+	python3 -B dashboard/tests/test-touch.py
 	python3 -B fedora/tests/test-wifi-share.py
 	@mkdir -p out/tests
-	$(CC) -O2 -Wall -Wextra -Werror -fPIC -shared fedora/dashboard-blit.c -o out/tests/dashboard-blit.so
-	python3 -B fedora/tests/test-blit.py out/tests/dashboard-blit.so
+	$(CC) -O2 -Wall -Wextra -Werror -fPIC -shared dashboard/dashboard-blit.c -o out/tests/dashboard-blit.so
+	python3 -B dashboard/tests/test-blit.py out/tests/dashboard-blit.so

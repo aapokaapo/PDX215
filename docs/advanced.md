@@ -20,11 +20,12 @@ From the repository root, activate the build environment and run the checks you 
 ```sh
 . .venv/bin/activate
 make test
+make check
 sudo dnf install python3-cairo python3-evdev python3-psutil python3-gobject python3-qrcode pango
 make test-dashboard
 ```
 
-`make test` checks kernel sources and patches, phone import, storage detection, power policy and packaging logic. The dashboard tests use simulated data.
+`make test` checks the firmware importer, checkout pinning, storage detection and packaging offline. `make check` fetches the pinned board repository and checks kernel sources, patches and charge policy integration. The dashboard tests use simulated data.
 
 Run `make test-installer` for the Go and Python installer tests. Install Go 1.22 or newer and NetworkManager on the workstation to include offline parsing of Wi-Fi and mobile profiles. These tests use temporary files and a simulated peer.
 
@@ -38,7 +39,7 @@ make prepare TARGET=ufs
 grep -aE 'Verified .* root|SSH admin login OK|XPERIA_CHECK_OK' out/fedora/check.log
 ```
 
-Repeat with `TARGET=microsd` or `TARGET=usb`. For a cached build verify the source revision with `cmp kernel/linux-next.commit out/phone/linux-next.commit`. Preparation stops before boot image packaging.
+Repeat with `TARGET=microsd` or `TARGET=usb`. For a cached build verify the source revision with `cmp boot/kernel.commit out/phone/source.commit`. Preparation stops before boot image packaging.
 
 The package phase uses networking to install Fedora packages in an ARM64 guest. Provisioning and the final check run without a network adapter. Inspect `out/fedora/packages.log`, `provision.log` and `check.log` as applicable. A verified cache can skip the package phase. Treat logs as private.
 
@@ -75,3 +76,37 @@ sh fedora/tests/test-hevc.sh --hardware
 The test generates ten seconds of 1080p video at 25 fps, pads the NV12 input to 1088 lines and signals the visible crop in the HEVC stream. It checks FFmpeg's selected driver, remuxes MPEG-TS to Matroska, decodes all frames and compares them with the generated source. It removes the temporary files on exit.
 
 On the physical handset, FFmpeg reported `qcom-venus`. All 250 frames decoded at 1920 × 1080 with 40 ms timestamp spacing and a mean frame PSNR of 42.63 dB. A separate end-to-end editing test removed two seconds from a synthetic ten-second transport stream. The output contained 200 HEVC frames and Opus audio, with a 9 ms difference between track end times. Long recordings, interlaced TV input, thermal stability and recovery after interruption need further testing.
+
+
+## Kernel boundary
+
+The [board commit](../boot/kernel.commit) selects linux-sony-pdx215.
+Its `kernel.version` selects linux-next. Set `KERNEL_DIR` to an existing
+clean checkout at the board commit, or let [the fetcher](../scripts/fetch-kernel.sh)
+place it under `out/linux-sony-pdx215/`. Set `LINUX_SRC` only for an existing
+clean linux-next tree. If a pin changes, move the old optional checkout
+aside and fetch again. No local branch is reset automatically.
+
+`make modules` runs the board repository's `make bundle`. The Fedora build
+checks the bundle manifest and both revisions. Its C programs compile
+against exported headers and its initramfs includes three signed drivers.
+The full module package is optional and is never copied into the phone image.
+The installation directory records the board revision in `source.commit`
+and the upstream Linux revision in `kernel.version`. No kernel checkout
+or network connection is needed while sending an already verified image.
+
+## Alternative base filesystem
+
+With mkosi installed, run `scripts/build-rootfs.sh summary` to inspect
+the [ARM64 profile](../mkosi.conf) and `scripts/build-rootfs.sh build`
+to generate a directory under `out/mkosi/`. It includes a minimal
+Fedora package selection, networking, Cockpit and [static files](../mkosi.extra/).
+It is a development base without device firmware, provisioning or a paired
+installer. Use `make phone` for the tested installation flow.
+
+For a separate Fedora root with the full kernel RPM installed, the
+[dracut example](../dracut/pdx215.conf) can include the three early drivers
+in that system's initramfs. Load the display handover only on the correct
+panel. The phone installer uses [its own PID 1](../boot/init.c) for
+USB transfer, filesystem identity checks and protection of other partitions.
+Keep that initramfs paired with the Fedora image.

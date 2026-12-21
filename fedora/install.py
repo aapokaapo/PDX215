@@ -151,7 +151,7 @@ def transfer(port, image, target, key, checksum, settings):
 
 def main():
     subprocess.run(['sha256sum','--quiet','-c','SHA256SUMS','boot.img.sha256'], cwd=dest, check=True)
-    if (dest/'linux-next.commit').read_bytes() != Path('kernel/linux-next.commit').read_bytes():
+    if (dest/'source.commit').read_bytes() != Path('boot/kernel.commit').read_bytes():
         raise ValueError('Source revision mismatch')
     key_path = dest/'install-key'
     if key_path.stat().st_mode & 0o077:

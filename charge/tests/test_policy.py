@@ -1,5 +1,6 @@
 """Exercise userspace hysteresis and the current driver pause deadline together."""
 from pathlib import Path
+import os
 import subprocess
 import tempfile
 import unittest
@@ -8,7 +9,8 @@ import unittest
 class ChargePolicy(unittest.TestCase):
     def test_decisions(self):
         root = Path(__file__).resolve().parents[2]
-        patch = (root/'kernel/patches/fcc.patch').read_text()
+        kernel = Path(os.environ.get('KERNEL_DIR') or root/'out/linux-sony-pdx215')
+        patch = (kernel/'patches/power/fcc.patch').read_text()
         code = '\n'.join(line[1:] for line in patch.splitlines() if line.startswith('+'))
         start = code.index('static int pdx_care_target(')
         end = code.index('\n}', start) + 2

@@ -1,0 +1,1 @@
+console=tty0 quiet loglevel=3 logo.nologo rdinit=/init clk_ignore_unused pd_ignore_unused msm.separate_gpu_kms=1 systemd.gpt_auto=0 systemd.zram=0

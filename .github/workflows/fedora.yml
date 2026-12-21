@@ -1,0 +1,12 @@
+name: Fedora and dashboard
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    container: fedora:45
+    steps:
+      - run: dnf -y install git gcc make util-linux diffutils findutils golang openssh-clients NetworkManager python3-cairo python3-evdev python3-psutil python3-gobject python3-qrcode pango abattis-cantarell-fonts
+      - uses: actions/checkout@v4
+      - run: make test test-installer test-dashboard

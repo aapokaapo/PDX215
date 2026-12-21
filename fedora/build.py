@@ -11,7 +11,7 @@ import tarfile
 import tempfile
 import uuid
 
-from kernel.phone import firmware
+from firmware.phone import firmware
 from fedora import vm
 
 # Wire format and tmpfs capacity shared with the ARM64 installer.
@@ -20,15 +20,20 @@ SIZE = 7 * 1024**3
 STAGING_LIMIT = 4 * 1024**3
 
 root = Path('out')
-build = root/'standalone'
+build = vm.bundle
 host = root/'host'
 dest = root/'phone'
 bundle = root/'device/android/bundle'
-inputs = ('pdx-dashboard dashboard-languages.tsv pdx-touch pdx-wifi-share '
-          'pdx-idle.conf pdx-keys.conf 90-pdx-dashboard.rules pdx-keys.service '
-          'pdx-poweroff.service pdx-poweroff.path pdx-touch.service pdx-thermal.service '
-          'pdx-install-vpn pdx-install-vpn.service '
-          'pdx-led dashboard.conf pdx-wifi pdx-wifi.service pdx-network-labels.service pdx-routing.conf').split()
+inputs = {
+    'dashboard': 'pdx-dashboard dashboard-languages.tsv pdx-touch 90-pdx-dashboard.rules',
+    'fedora': 'pdx-wifi-share pdx-install-vpn pdx-wifi pdx-routing.conf',
+    'systemd': ('pdx-keys.conf pdx-keys.service pdx-poweroff.service pdx-poweroff.path '
+                'pdx-touch.service pdx-thermal.service pdx-install-vpn.service dashboard.conf '
+                'pdx-wifi.service pdx-network-labels.service'),
+    'mkosi.extra/etc': 'pdx-idle.conf',
+    'mkosi.extra/usr/bin': 'pdx-led',
+    'boot': 'brightness.sh pdx-keys.sh',
+}
 
 
 def digest(file):
@@ -89,10 +94,9 @@ def make_overlay(work, files, password, key):
     (work/'admin.hash').write_text('admin:'+hashed)
     overlay=work/'overlay.tar'
     with tarfile.open(overlay,'w') as archive:
-        for name in inputs:
-            archive.add(Path('fedora')/name,name)
-        for name in ('brightness.sh','pdx-keys.sh'):
-            archive.add(Path('boot')/name,name)
+        for directory,names in inputs.items():
+            for name in names.split():
+                archive.add(Path(directory)/name,name)
         for name in ('dashboard-blit.so','pdx-keys','pdx-device'):
             archive.add(host/name,name)
         for name,source in files.items():
@@ -125,7 +129,7 @@ def make_ramdisk(work,files,identity,medium):
     (tmp/'root-target').write_text(medium+'\n')
     for name in ('qcom-refgen-regulator','pdx-display-boot','cirrus_cs40l2x'):
         module=name+'.ko'
-        shutil.copy(build/'build/signed'/module,tmp/'lib'/module)
+        shutil.copy(build/'modules'/module,tmp/'lib'/module)
     # Use the regulatory database from the signature-checked Fedora image.
     for name in ('regulatory.db','regulatory.db.p7s'):
         target=tmp/'lib/firmware'/name
@@ -151,10 +155,11 @@ def prepare():
     print('Fedora installation target:',target,flush=True)
     dest.mkdir(exist_ok=True)
     files=verify_firmware(Path(os.getenv('FIRMWARE') or bundle/'lib/firmware'))
-    vm.run('sha256sum','-c','SHA256SUMS',cwd=build)
-    if (build/'linux-next.commit').read_bytes()!=Path('kernel/linux-next.commit').read_bytes():
+    vm.run('sha256sum','--quiet','-c','SHA256SUMS',cwd=build)
+    if (build/'source.commit').read_bytes()!=Path('boot/kernel.commit').read_bytes() or (
+            build/'kernel.version').read_bytes()!=(vm.board/'kernel.version').read_bytes():
         raise ValueError('wrong kernel revision')
-    vm.run('bash','boot/compile.sh')
+    vm.run('bash','scripts/compile.sh')
     with tempfile.TemporaryDirectory(dir=root) as folder:
         work=Path(folder)
         # Reuse a local package cache only if its digest and recipe match.
@@ -181,9 +186,9 @@ def prepare():
         vm.copy_root(fs,trial)
         vm.stage(trial,'check',['-initrd',ram],target=target)
         (work/'target').write_text(target+'\n')
-        for path in (vm.kernel,vm.kernel.with_suffix('.gz'),build/'pdx215.dtb',build/'linux-next.commit'):
+        for path in (vm.kernel,vm.kernel.with_suffix('.gz'),build/'pdx215.dtb',build/'kernel.version',build/'source.commit'):
             shutil.copyfile(path,work/path.name)
-        names=('target','install-key','Image','Image.gz','pdx215.dtb','linux-next.commit','initramfs.cpio.gz','fedora.ext4')
+        names=('target','install-key','Image','Image.gz','pdx215.dtb','kernel.version','source.commit','initramfs.cpio.gz','fedora.ext4')
         (work/'SHA256SUMS').write_text(''.join(f'{digest(work/name)}  {name}\n' for name in names))
         # Never leave a stale Android image beside a new filesystem.
         for old in ('SHA256SUMS','boot.img','boot.img.sha256'):

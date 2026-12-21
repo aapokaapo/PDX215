@@ -1,6 +1,0 @@
-// SPDX-License-Identifier: GPL-2.0-only
-/* Sony Sagami XQ-BC52 DTBO 6 and 12 use custom restart reasons. */
-&{/reboot-mode} {
-	mode-recovery = <0x02>;
-	mode-bootloader = <0x03>;
-};

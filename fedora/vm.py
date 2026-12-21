@@ -7,7 +7,9 @@ import tempfile
 
 out = Path('out/fedora')
 base = out / 'root.ext4'
-kernel = Path('out/standalone/build/arch/arm64/boot/Image')
+board = Path(os.environ.get('KERNEL_DIR') or 'out/linux-sony-pdx215')
+bundle = board/'out/bundle'
+kernel = bundle/'Image'
 
 def run(*cmd, **opts):
     return sp.run(cmd, check=True, **opts)

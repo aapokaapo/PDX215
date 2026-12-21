@@ -1,5 +1,6 @@
 """Host-side Sony boot envelope. Never select a slot or issue a device command."""
 from pathlib import Path
+import configparser
 import gzip
 import os
 import struct
@@ -10,12 +11,17 @@ import hashlib
 
 from fedora.build import build, dest, digest, selected_target
 
-PAGE = 4096
-OFFSET = 0x04000000
-CAPACITY = 0x06000000
+layout = configparser.ConfigParser(interpolation=None)
+layout.read(Path(__file__).with_name('bootimg.conf'))
+HEADER, PAGE, BASE, KERNEL, OFFSET, TAGS, CAPACITY = (
+    int(layout['boot'][key], 0) for key in
+    ('header_version','page_size','base','kernel_offset','ramdisk_offset','tags_offset','capacity'))
+if (HEADER,PAGE,BASE,KERNEL,OFFSET,TAGS,CAPACITY) != (1,4096,0,0x8000,0x4000000,0x100,0x6000000):
+    raise ValueError('Unverified XQ-BC52 image layout')
 STOCK = 'cfcdb904e217edf814dd37547ed43767bf67471bfeca7f15f0b1af2b5d2d78bf'
-CMD = ('console=tty0 quiet loglevel=3 logo.nologo rdinit=/init clk_ignore_unused '
-       'pd_ignore_unused msm.separate_gpu_kms=1 systemd.gpt_auto=0 systemd.zram=0')
+CMD = Path(__file__).with_name('cmdline').read_text(encoding='ascii').strip()
+if len(CMD) >= 512 or '\n' in CMD or 'rdinit=/init' not in CMD.split():
+    raise ValueError('Invalid early userspace command line')
 
 
 def require(ok, reason):
@@ -57,7 +63,7 @@ def recovery():
 def validate_layout(raw,kernel,dtb,ram):
     require(gzip.decompress(kernel)==raw,'kernel compression')
     require(dtb[:8]==struct.pack('>II',0xd00dfeed,len(dtb)),'bad DTB')
-    require(0x8000+max(len(raw),len(kernel))+len(dtb)<=OFFSET,'load range overlap')
+    require(KERNEL+max(len(raw),len(kernel))+len(dtb)<=OFFSET,'load range overlap')
     size=PAGE+sum((n+PAGE-1)//PAGE*PAGE for n in (len(kernel)+len(dtb),len(ram)))
     require(size<=CAPACITY,'boot partition too small')
     return size
@@ -69,13 +75,12 @@ def package():
     target = selected_target()
     require((dest/'target').read_text() == target+'\n', 'installation target mismatch')
     print('Selected Fedora root:',target)
-    sp.run(['sha256sum','-c','SHA256SUMS'],cwd=build,check=True)
-    require((dest/'linux-next.commit').read_bytes()==Path('kernel/linux-next.commit').read_bytes(),
+    sp.run(['sha256sum','--quiet','-c','SHA256SUMS'],cwd=build,check=True)
+    require((dest/'source.commit').read_bytes()==Path('boot/kernel.commit').read_bytes(),
             'source revision mismatch')
     require(digest(dest/'pdx215.dtb')==digest(build/'pdx215.dtb') and
-            digest(dest/'Image')==digest(build/'build/arch/arm64/boot/Image'),'different build')
-    sp.run(['python3','-B','tools/check-graph.py'],check=True)
-    sp.run(['bash','tools/check-bindings.sh'],check=True)
+            digest(dest/'Image')==digest(build/'Image'),'different build')
+    sp.run(['scripts/fetch-kernel.sh','bindings'],check=True)
     raw,compressed,dtb,ram=[(dest/name).read_bytes() for name in
                             ('Image','Image.gz','pdx215.dtb','initramfs.cpio.gz')]
     size=validate_layout(raw,compressed,dtb,ram)
@@ -85,13 +90,13 @@ def package():
         joined=tmp/'kernel-dtb'
         joined.write_bytes(compressed+dtb)
         image=tmp/'boot.img'
-        sp.run(['mkbootimg','--header_version','1','--base','0','--pagesize',str(PAGE),
-                '--kernel_offset','0x8000','--ramdisk_offset',hex(OFFSET),'--tags_offset','0x100',
+        sp.run(['mkbootimg','--header_version',str(HEADER),'--base',str(BASE),'--pagesize',str(PAGE),
+                '--kernel_offset',hex(KERNEL),'--ramdisk_offset',hex(OFFSET),'--tags_offset',hex(TAGS),
                 '--kernel',joined,'--ramdisk',dest/'initramfs.cpio.gz','--cmdline',CMD,'-o',image],check=True)
         data=image.read_bytes()
         require(len(data)==size and data[:8]==b'ANDROID!', 'boot image size or magic')
         require(struct.unpack_from('<10I',data,8)==
-                (len(compressed)+len(dtb),0x8000,len(ram),OFFSET,0,0,0x100,PAGE,1,0),'header fields')
+                (len(compressed)+len(dtb),KERNEL,len(ram),OFFSET,0,0,TAGS,PAGE,HEADER,0),'header fields')
         require(struct.unpack_from('<IQI',data,1632)==(0,0,1648),'header extension')
         require(data[64:576].rstrip(b'\0')==CMD.encode() and not any(data[608:1632]),'command line')
         sp.run(['unpack_bootimg','--boot_img',image,'--out',tmp],check=True,stdout=sp.DEVNULL)

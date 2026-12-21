@@ -1,0 +1,5 @@
+Existing licensing terms are preserved. See the copyright notices and SPDX
+identifiers in individual files. No additional permission is granted here
+for unmarked files. The kernel, Fedora packages and third-party dependencies
+retain their own licenses. The user supplies device firmware and recovery
+images separately. This project grants no rights to redistribute those files.

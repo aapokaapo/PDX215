@@ -107,7 +107,7 @@ class InstallerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             files = {'target': b'usb\n', 'fedora.ext4': image, 'install-key': key,
-                     'linux-next.commit': Path('kernel/linux-next.commit').read_bytes()}
+                     'source.commit': Path('boot/kernel.commit').read_bytes()}
             for name, body in files.items():
                 (root/name).write_bytes(body)
             (root/'install-key').chmod(0o600)
