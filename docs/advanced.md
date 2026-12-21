@@ -21,7 +21,7 @@ From the repository root, activate the build environment and run the checks you 
 . .venv/bin/activate
 make test
 make check
-sudo dnf install python3-cairo python3-evdev python3-psutil python3-gobject gobject-introspection python3-qrcode pango
+sudo dnf install python3-cairo python3-evdev python3-psutil python3-gobject gobject-introspection python3-qrcode pango abattis-cantarell-fonts google-noto-sans-cjk-vf-fonts google-noto-sans-arabic-vf-fonts google-noto-sans-devanagari-vf-fonts
 make test-dashboard
 ```
 
