@@ -20,7 +20,7 @@ class BuildTests(unittest.TestCase):
         directory = 'mkosi.extra/etc/systemd/system.conf.d'
         name = 'pdx-watchdog.conf'
         self.assertIn(name, build.inputs[directory].split())
-        self.assertIn('[Manager]\nRuntimeWatchdogSec=30s\n', (Path(directory)/name).read_text())
+        self.assertIn('[Manager]\nRuntimeWatchdogSec=20s\n', (Path(directory)/name).read_text())
         for pkg in ['zram-generator-defaults', 'systemd-oomd-defaults', 'cryptsetup']:
             for file in ['fedora/packages.sh', 'mkosi.conf.d/packages.conf']:
                 self.assertIn(pkg, Path(file).read_text().split())
