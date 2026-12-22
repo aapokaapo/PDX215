@@ -87,3 +87,28 @@ Open **Settings → Charge limit** on the touchscreen. The default is 80%. Choos
 ![Confirming an example increase from 80% to 85%](../docs/images/charge-limit.png)
 
 The dashboard saves the system policy in `/var/lib/pdx-charge/limit`. The Fedora thermal service rechecks it every few seconds and falls back to 80% on missing or invalid input. The assistant-key LED scales to this target. The usual resume threshold is five points below it. A timed hold can also expire, so the configured target is a preference and actual charge may vary. Temperature and battery health checks still apply.
+
+## Recovery and memory
+
+The phone command line requests a reboot ten seconds after a panic.
+The systemd manager requests a 30-second runtime watchdog. On a
+physical handset verify the hardware and the effective setting with
+the following read-only checks.
+
+```sh
+ls -l /dev/watchdog*
+cat /proc/sys/kernel/panic
+systemctl show -p RuntimeWatchdogUSec
+journalctl -b | grep -i watchdog
+cat /proc/swaps /proc/pressure/memory
+systemctl is-active systemd-oomd
+```
+
+On the tested XQ-BC52, no watchdog device is available. The runtime
+setting only takes effect when a compatible watchdog is present.
+The APSS register read faulted on retail firmware. Keep the node
+absent. A panic reboot delay cannot recover a complete hang.
+Fedora configures zram with its distribution defaults. The kernel
+disables zram writeback. The image includes cryptsetup for encrypted
+data volumes. Installation leaves the root filesystem unencrypted.
+The installer does not create network shares.

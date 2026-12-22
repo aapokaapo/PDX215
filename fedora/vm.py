@@ -78,7 +78,7 @@ def boot(fs, phase, *, network=False, extra=(), args='', timeout=2400, target=No
     block = '' if phase in ('negative','check') else 'root=/dev/vda rw rootfstype=ext4 '
     cmd += ['-append','console=ttyAMA0 panic=1 '+block+'systemd.firstboot=no '
             'systemd.mask=boot.mount systemd.mask=boot-efi.mount systemd.mask=initial-setup.service '
-            'systemd.mask=serial-getty@ttyAMA0.service systemd.gpt_auto=0 systemd.zram=0 systemd.show_status=no systemd.log_color=no '+args]
+            'systemd.mask=serial-getty@ttyAMA0.service systemd.gpt_auto=0 systemd.show_status=no systemd.log_color=no '+args]
     print('Booting ARM64 VM. Log at',log,flush=True)
     with log.open('wb') as stream:
         run(*cmd,stdin=sp.DEVNULL,stdout=stream,stderr=sp.STDOUT,timeout=timeout)

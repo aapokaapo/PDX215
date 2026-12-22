@@ -33,6 +33,7 @@ inputs = {
                 'pdx-touch.service pdx-thermal.service pdx-install-vpn.service dashboard.conf '
                 'pdx-bluetooth.service pdx-wifi.service pdx-network-labels.service'),
     'mkosi.extra/etc': 'pdx-idle.conf',
+    'mkosi.extra/etc/systemd/system.conf.d': 'pdx-watchdog.conf',
     'mkosi.extra/usr/bin': 'pdx-led',
     'boot': 'brightness.sh pdx-keys.sh',
 }

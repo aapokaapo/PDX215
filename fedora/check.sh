@@ -16,6 +16,13 @@ systemctl is-enabled --quiet pdx-install-vpn.service
 test -x /usr/local/libexec/pdx-install-vpn
 test ! -e /etc/pdx-vpn-install
 test -c /dev/net/tun
+test -r /proc/pressure/memory
+grep -q '^some ' /proc/pressure/memory
+grep -q '^/dev/zram0[[:space:]]' /proc/swaps
+systemctl is-active --quiet systemd-oomd.service
+test -c /dev/mapper/control
+cryptsetup --version
+grep -qx 'RuntimeWatchdogSec=30s' /etc/systemd/system.conf.d/pdx-watchdog.conf
 ip link add dev vpncheck type wireguard
 ip link delete dev vpncheck
 ip -4 rule list | grep -qw main
