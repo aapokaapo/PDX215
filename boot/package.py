@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 """Host-side Sony boot envelope. Never select a slot or issue a device command."""
 from pathlib import Path
 import configparser

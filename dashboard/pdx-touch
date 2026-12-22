@@ -1,4 +1,5 @@
 #!/usr/bin/python3
+# SPDX-License-Identifier: GPL-2.0-only
 """Read only Samsung's event FIFO on the verified Sagami I2C4 adapter."""
 import ctypes as ct
 import fcntl

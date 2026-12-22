@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 """Exercise userspace hysteresis and the current driver pause deadline together."""
 from pathlib import Path
 import os

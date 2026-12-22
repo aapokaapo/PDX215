@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 """Render language controls without opening the framebuffer or contacting services."""
 import hashlib
 import os

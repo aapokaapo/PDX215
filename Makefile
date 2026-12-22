@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 .DEFAULT_GOAL := kernel
 .PHONY: install test-install test-installer kernel check modules firmware prepare phone test test-dashboard
 

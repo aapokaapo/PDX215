@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 """Local integration tests with an isolated repository. No phone or remote access."""
 import os
 from pathlib import Path

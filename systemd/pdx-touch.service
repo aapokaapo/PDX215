@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 [Unit]
 Description=Read Sagami touch gestures for the local dashboard
 ConditionPathExists=/sys/bus/platform/devices/990000.i2c/i2c-3

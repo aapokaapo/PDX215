@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
 # Manual-only. The normal build and USB installer never call fastboot.
 set -euo pipefail
 cd "$(dirname "$0")/.."

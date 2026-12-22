@@ -1,0 +1,17 @@
+name: Feature request
+description: Suggest an improvement to the Fedora installer, services or dashboard.
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe the use case and any hardware or software constraints.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What should change?
+      description: Explain how someone could verify that the improvement works.
+    validations:
+      required: true

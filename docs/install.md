@@ -34,10 +34,9 @@ python3 -m venv --system-site-packages .venv
 python3 -m pip install dtschema
 ```
 
-Git needs access to [both repositories](https://github.com/aapokaapo/linux-sony-pdx215). For a private checkout
-use an authenticated Git credential helper. With GitHub CLI you can run
-`gh auth login` and `gh auth setup-git` before cloning. To use SSH for
-the board repository set `export KERNEL_REPO=git@github.com:aapokaapo/linux-sony-pdx215.git`.
+The first build fetches the pinned [board repository](https://github.com/aapokaapo/linux-sony-pdx215)
+over HTTPS. A public checkout needs no GitHub account. To use a mirror, set
+`KERNEL_REPO` to a Git URL that serves the commit in `boot/kernel.commit`.
 Never put credentials in the repository URL.
 
 Activate the environment again when opening another shell. For the kernel and device tree alone run `make`. Neither file can be flashed directly to boot_a. See the [advanced guide](advanced.md) for build diagnostics.

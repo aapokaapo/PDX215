@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
 # Build the optional mkosi base without accessing any device.
 set -euo pipefail
 cd "$(dirname "$0")/.."

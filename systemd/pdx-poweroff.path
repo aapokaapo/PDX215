@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 [Unit]
 Description=Watch for Xperia power key shutdown request
 ConditionPathExists=/sys/firmware/devicetree/base/soc@0/usb@a600000

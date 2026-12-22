@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 """Exercise the manual guards with a fake fastboot, never a device."""
 import os
 from pathlib import Path

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /* fb_info.blank may start at POWERDOWN even with active scanout. */
 static int screen_read(const char *path, char *buf, int size)
 {

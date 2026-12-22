@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
 """Read only the PDX215 kernel configuration and optional allowlisted firmware."""
 
 import argparse

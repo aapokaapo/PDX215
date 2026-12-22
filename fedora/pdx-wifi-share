@@ -1,4 +1,5 @@
 #!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-2.0-only
 """Only the active Wi-Fi profile can be shared. No secrets in command arguments."""
 import fcntl
 import json

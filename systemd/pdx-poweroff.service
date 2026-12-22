@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 [Unit]
 Description=Confirm Xperia shutdown and wait for key release
 ConditionPathExists=/run/pdx-poweroff

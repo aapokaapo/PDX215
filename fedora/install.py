@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 """Send only the paired Fedora image to a RAM installer over USB CDC ACM."""
 import fcntl
 import getpass

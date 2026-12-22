@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
 set -eu
 bl=/sys/class/backlight/pdx215
 [ -e "$bl/brightness" ] || exit 1

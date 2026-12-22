@@ -1,4 +1,5 @@
 #!/usr/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
 # Runs only in the throwaway ARM64 build VM. The host checks a success marker.
 set -euo pipefail
 test "$(uname -m)" = aarch64

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 """Offline regression checks. Never open a phone, partition or real boot image."""
 import gzip
 import struct

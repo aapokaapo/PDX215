@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 """Create a checked Fedora filesystem and the matching ARM64 initramfs."""
 import fcntl
 import gzip

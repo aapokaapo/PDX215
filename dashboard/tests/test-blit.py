@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 """Compare the native framebuffer against Cairo without accessing /dev/fb0."""
 from pathlib import Path
 import runpy

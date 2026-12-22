@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 [Unit]
 Description=Xperia battery thermal ceiling
 ConditionPathExists=/sys/firmware/devicetree/base/soc@0/usb@a600000

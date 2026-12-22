@@ -1,4 +1,5 @@
 #!/usr/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
 set -euo pipefail
 trap 'echo "Guest failure on line $LINENO, status $?" > /dev/ttyAMA0' ERR
 exec >/dev/ttyAMA0 2>&1

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
 set -euo pipefail
 cd "$(dirname "$0")/.."
 bundle=${KERNEL_DIR:-out/linux-sony-pdx215}/out/bundle

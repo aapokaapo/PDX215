@@ -1,4 +1,5 @@
 #!/usr/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
 # VM-only customization. The host stages a verified tar archive on the disposable root.
 set -euo pipefail
 trap 'echo "Guest failure on line $LINENO, status $?" > /dev/ttyAMA0' ERR

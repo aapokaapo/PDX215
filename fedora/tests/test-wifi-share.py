@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 """Run without privileges. Never talk to NetworkManager or load real credentials."""
 from pathlib import Path
 import runpy

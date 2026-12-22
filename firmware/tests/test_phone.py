@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 """Offline checks for Android onboarding. No device or network required."""
 
 import gzip

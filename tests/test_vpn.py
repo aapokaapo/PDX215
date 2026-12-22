@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 """Run the first-boot helper on a temporary filesystem with simulated package tools."""
 import os
 from pathlib import Path

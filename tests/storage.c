@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Exercise initramfs detection against synthetic sysfs values and a file.
 #include <assert.h>
 #include <fcntl.h>

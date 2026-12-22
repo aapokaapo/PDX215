@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 """Prepare disposable ARM64 Fedora filesystems with the actual board kernel."""
 import os
 from pathlib import Path

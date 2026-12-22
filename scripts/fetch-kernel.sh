@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
 # Resolve the board repository independently of its pinned Linux source.
 set -euo pipefail
 umask 077

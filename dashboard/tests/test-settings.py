@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 """Compare the dashboard and the Fedora C readers without using a real device."""
 import os
 from pathlib import Path

@@ -1,4 +1,5 @@
 #!/usr/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
 # Fedora may rename wlan0. Match the physical device instead of the name.
 set -eu
 dev=/sys/bus/pci/devices/0000:01:00.0

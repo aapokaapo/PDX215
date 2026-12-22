@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 [Unit]
 Description=Xperia hardware keys and brightness
 ConditionPathExists=/sys/firmware/devicetree/base/soc@0/usb@a600000

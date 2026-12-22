@@ -1,0 +1,36 @@
+name: Bug report
+description: Report a reproducible problem with the Fedora installer, services or dashboard.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For security issues use [the private reporting instructions](https://github.com/aapokaapo/PDX215/blob/main/SECURITY.md).
+        Remove serial numbers, credentials, private addresses and identifying logs.
+  - type: input
+    id: revision
+    attributes:
+      label: Commit
+      description: Run git rev-parse HEAD in the affected checkout.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Test environment
+      description: Include the host OS, boot/kernel.commit, storage target and whether you used a phone or a simulated test.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Describe what you already tried. Do not retry destructive steps for this report.
+    validations:
+      required: true
+  - type: textarea
+    id: behaviour
+    attributes:
+      label: Expected and observed behaviour
+      description: Include a short redacted error message if useful.
+    validations:
+      required: true

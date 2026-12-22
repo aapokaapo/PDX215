@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 """Exercise the actual RAM installer against one disposable file, never a host device."""
 import os
 from pathlib import Path

@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
 # Manual on-device test. No input media, network or production outputs.
 set -eu
 if [ "$#" != 1 ] || [ "$1" != --hardware ]; then

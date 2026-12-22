@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 """Run on Fedora with the same Python packages as the dashboard."""
 import runpy
 from pathlib import Path

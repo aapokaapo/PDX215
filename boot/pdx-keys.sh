@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
 # PDX215. Arguments are a fixed key name and down/up.
 # Replace a branch with your command. For example, /bin/pdx-keys toggle
 # for assistant:down. Only short tasks here, each runs in its own process.

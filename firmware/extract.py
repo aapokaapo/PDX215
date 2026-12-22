@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 """Read-only import from one authorized Android device or verified local files."""
 import os
 from pathlib import Path

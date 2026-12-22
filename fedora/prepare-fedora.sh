@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
 # Extract only the signed Fedora Minimal root partition, without mounting it.
 set -euo pipefail
 umask 077

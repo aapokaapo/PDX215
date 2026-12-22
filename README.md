@@ -7,7 +7,6 @@ Fedora only after confirmation on both the workstation and the phone.
 The board kernel lives in [linux-sony-pdx215](https://github.com/aapokaapo/linux-sony-pdx215). For Debian,
 postmarketOS or another distribution, start with that repository. This
 checkout fetches the [pinned board revision](boot/kernel.commit) automatically.
-Both repositories require Git read access while private.
 
 ![Dashboard showing CPU history, memory, storage and network traffic](docs/images/overview.png)
 
@@ -69,3 +68,9 @@ Tap the CPU card to inspect each core. Swipe to Network to compare traffic and l
 | Processor details | Network interfaces | Settings |
 | --- | --- | --- |
 | ![Per-core load and clock speeds](docs/images/processor.png) | ![Ethernet and Wi-Fi with example addresses](docs/images/network.png) | ![Orientation, sensor groups, software versions, dimming and charge limit](docs/images/settings.png) |
+
+## Contributing
+
+You can help with [translations, installer tests or documentation](CONTRIBUTING.md) without a phone.
+Read the [code of conduct](CODE_OF_CONDUCT.md) and [security reporting instructions](SECURITY.md).
+Original project work is licensed under [GPL-2.0-only](LICENSE). See [licensing and sources](LICENSING.md) for exceptions.

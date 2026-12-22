@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 """Host tests with a simulated serial peer. No phone or block device needed."""
 from concurrent.futures import ThreadPoolExecutor
 import hmac

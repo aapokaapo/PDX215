@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 """Replay Samsung FIFO frames without accessing hardware."""
 import runpy
 from pathlib import Path

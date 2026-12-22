@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 [Unit]
 Description=Enable Xperia WCN6855 station once per boot
 ConditionPathExists=/sys/module/ath11k_pci/parameters/pdx215_wlan

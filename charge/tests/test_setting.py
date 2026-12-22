@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 """Exercise the same parser as the privileged Fedora thermal worker."""
 from pathlib import Path
 import subprocess as sp

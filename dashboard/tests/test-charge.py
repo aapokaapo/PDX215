@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 """Simulate charge controls, including confirmation, without touching live state."""
 from pathlib import Path
 import tempfile
