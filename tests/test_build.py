@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Offline regression checks. Never open a phone, partition or real boot image."""
 import gzip
+import lzma
 import struct
 import tempfile
 import unittest
@@ -12,6 +13,20 @@ from fedora import build
 
 
 class BuildTests(unittest.TestCase):
+    def test_early_firmware(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            def dump(tool, flag, command, image):
+                self.assertEqual(image, root/'fedora.ext4')
+                target = Path(command.split()[-1])
+                target.write_bytes(lzma.compress(b'test') if target.suffix == '.xz' else b'db')
+            with patch.object(build.vm, 'run', side_effect=dump):
+                build.early_firmware(root/'fedora.ext4', root/'fw')
+            self.assertEqual(sorted(p.name for p in (root/'fw/qca').iterdir()),
+                             ['wcnhpbtfw10.tlv.xz', 'wcnhpnv10.bin.xz'])
+            with patch.object(build.vm, 'run'), self.assertRaises(ValueError):
+                build.early_firmware(root/'fedora.ext4', root/'missing')
+
     def test_layout(self):
         raw=b'ARM64 test'*40
         compressed=gzip.compress(raw)

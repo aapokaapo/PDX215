@@ -27,10 +27,25 @@ If Wi-Fi is missing check `systemctl status pdx-wifi` and `sudo journalctl -b -u
 
 The [board hardware plan](https://github.com/aapokaapo/linux-sony-pdx215/blob/main/docs/hardware.md)
 distinguishes build support from hardware tests. New Fedora builds include
-BlueZ and the Fedora Atheros firmware package. Check the kernel log for the
-exact QCA firmware requested by the controller before testing pairing. Use
-`bluetoothctl list` to check discovery of the local controller. Existing
-installations need the matching kernel and `sudo dnf install bluez atheros-firmware`.
+BlueZ and atheros-firmware. The build copies the WCN6855 rampatch and
+generic NVM from that Fedora filesystem into the initramfs. Installing
+the RPM on an existing system alone is insufficient if the UART probes
+before the root filesystem is available. Rebuild the matching initramfs
+with the two files listed in [build.py](build.py).
+
+On the Xperia UART, `pdx-bluetooth.service` asks BlueZ whether a public
+address is missing. It preserves configured controllers. Otherwise it
+generates a local address once per installation and stores it in
+`/var/lib/pdx-bluetooth/address` (root only). This fallback is independent
+of the factory identity. Do not copy it to a second phone. An administrator
+can supply the phone's own Bluetooth address there before first pairing.
+Changing the address can require pairing again.
+
+Check `systemctl status pdx-bluetooth bluetooth`, `sudo btmgmt info`
+and `bluetoothctl show`. To test discovery without pairing, use
+`bluetoothctl --timeout 10 scan on`. A focused XQ-BC52 test found nearby
+devices with Wi-Fi active. Bluetooth audio, pairing, suspend and
+board-specific NVM calibration still need testing.
 
 The default dashboard uses the Fedora FIFO reader. For an optional 60-second
 evdev trial, copy [test-touch.sh](../scripts/test-touch.sh) to the phone

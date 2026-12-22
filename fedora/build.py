@@ -3,6 +3,7 @@
 import fcntl
 import gzip
 import hashlib
+import lzma
 import os
 from pathlib import Path
 import secrets
@@ -27,10 +28,10 @@ dest = root/'phone'
 bundle = root/'device/android/bundle'
 inputs = {
     'dashboard': 'pdx-dashboard dashboard-languages.tsv pdx-touch 90-pdx-dashboard.rules',
-    'fedora': 'pdx-wifi-share pdx-install-vpn pdx-wifi pdx-routing.conf',
+    'fedora': 'pdx-bluetooth pdx-wifi-share pdx-install-vpn pdx-wifi pdx-routing.conf',
     'systemd': ('pdx-keys.conf pdx-keys.service pdx-poweroff.service pdx-poweroff.path '
                 'pdx-touch.service pdx-thermal.service pdx-install-vpn.service dashboard.conf '
-                'pdx-wifi.service pdx-network-labels.service'),
+                'pdx-bluetooth.service pdx-wifi.service pdx-network-labels.service'),
     'mkosi.extra/etc': 'pdx-idle.conf',
     'mkosi.extra/usr/bin': 'pdx-led',
     'boot': 'brightness.sh pdx-keys.sh',
@@ -116,6 +117,21 @@ def make_overlay(work, files, password, key):
     return overlay
 
 
+def early_firmware(image, directory):
+    # The built-in QCA UART requests these before Fedora mounts its root.
+    # Extract from the DNF-provisioned filesystem, never the build host.
+    for name in ('regulatory.db', 'regulatory.db.p7s',
+                 'qca/wcnhpbtfw10.tlv.xz', 'qca/wcnhpnv10.bin.xz'):
+        target = directory / name
+        target.parent.mkdir(exist_ok=True, parents=True)
+        vm.run('debugfs', '-R', f'dump /usr/lib/firmware/{name} {target}', image)
+        # debugfs may return success for a missing file.
+        if not target.is_file() or not target.stat().st_size:
+            raise ValueError(f'Missing or empty early firmware: {name}')
+        if name.endswith('.xz') and not lzma.decompress(target.read_bytes()):
+            raise ValueError(f'Empty decompressed firmware: {name}')
+
+
 def make_ramdisk(work,files,identity,medium):
     tmp=work/'initramfs'
     tmp.mkdir()
@@ -131,13 +147,7 @@ def make_ramdisk(work,files,identity,medium):
     for name in ('qcom-refgen-regulator','pdx-display-boot','cirrus_cs40l2x'):
         module=name+'.ko'
         shutil.copy(build/'modules'/module,tmp/'lib'/module)
-    # Use the regulatory database from the signature-checked Fedora image.
-    for name in ('regulatory.db','regulatory.db.p7s'):
-        target=tmp/'lib/firmware'/name
-        target.parent.mkdir(exist_ok=True)
-        vm.run('debugfs','-R',f'dump /usr/lib/firmware/{name} {target}',vm.base)
-        if target.stat().st_size==0:
-            raise ValueError(f'Empty {name}')
+    early_firmware(work/'fedora.ext4',tmp/'lib/firmware')
     for name,path in files.items():
         target=tmp/'lib/firmware'/name
         target.parent.mkdir(exist_ok=True,parents=True)
