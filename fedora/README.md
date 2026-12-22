@@ -23,6 +23,23 @@ Wi-Fi setup creates a random local MAC address per installation for scanning and
 
 If Wi-Fi is missing check `systemctl status pdx-wifi` and `sudo journalctl -b -u pdx-wifi -u NetworkManager`. The service checks the Sony firmware before enabling the radio once per boot. For [experimental mobile data](../docs/advanced.md#cellular-data-experimental), check `mmcli -L` before troubleshooting the APN. The supplied profile requires a provisioned modem and an unlocked SIM.
 
+## Experimental phone peripherals
+
+The [board hardware plan](https://github.com/aapokaapo/linux-sony-pdx215/blob/main/docs/hardware.md)
+distinguishes build support from hardware tests. New Fedora builds include
+BlueZ and the Fedora Atheros firmware package. Check the kernel log for the
+exact QCA firmware requested by the controller before testing pairing. Use
+`bluetoothctl list` to check discovery of the local controller. Existing
+installations need the matching kernel and `sudo dnf install bluez atheros-firmware`.
+
+The default dashboard uses the Fedora FIFO reader. For an optional 60-second
+evdev trial, copy [test-touch.sh](../scripts/test-touch.sh) to the phone
+and run `sudo bash test-touch.sh` over SSH on a booted XQ-BC52 with the matching
+kernel and dashboard. The script checks the bus, stops the reader, and
+creates a temporary AC3792 client. It restores the reader on exit. Keep SSH
+available during the test. Check `systemctl is-active pdx-touch` afterwards.
+The trial makes no persistent boot change.
+
 ## Optional VPN software
 
 The [USB installer](../docs/install.md#optional-vpn-software) records your selection for the first Fedora boot. The background service installs only the selected applications and their dependencies. [WireGuard tools](https://packages.fedoraproject.org/pkgs/wireguard-tools/wireguard-tools/) come from Fedora. [ZeroTier](https://www.zerotier.com/download/) and [Tailscale](https://pkgs.tailscale.com/stable/fedora/tailscale.repo) use their respective HTTPS repositories. Each added repository is restricted to that application's package and remains available for updates. The helper checks the downloaded signing key against a pinned digest and DNF checks RPM signatures.

@@ -2799,7 +2799,7 @@ def touchscreen():
     for path in evdev.list_devices():
         try:
             d = evdev.InputDevice(path)
-            if d.name == "s6sy761" and evdev.ecodes.INPUT_PROP_DIRECT in d.input_props():
+            if d.name in ("s6sy761", "Samsung AC3792") and evdev.ecodes.INPUT_PROP_DIRECT in d.input_props():
                 return d
             d.close()
         except OSError:

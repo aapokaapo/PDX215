@@ -11,7 +11,7 @@ test "$(cat /sys/block/vda/serial)" = xperia-build
 work=$(mktemp -d /run/pdx.XXXXXXXX)
 cd "$work"
 python3 -I -c "import tarfile; tarfile.open('/xperia-files.tar', mode='r|').extractall(filter='data')"
-rpm -q cockpit cockpit-system NetworkManager-wifi podman NetworkManager-wwan ModemManager mobile-broadband-provider-info libqmi-utils openssh-server openssh-clients
+rpm -q bluez atheros-firmware cockpit cockpit-system NetworkManager-wifi podman NetworkManager-wwan ModemManager mobile-broadband-provider-info libqmi-utils openssh-server openssh-clients
 groupadd --system pdx-dashboard
 useradd -m -u 1000 -G pdx-dashboard dashboard
 useradd -m -G wheel -s /bin/bash admin

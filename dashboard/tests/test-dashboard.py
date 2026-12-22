@@ -703,3 +703,15 @@ with patch.dict(g,render=Mock(wraps=g['render'])):
     drag.prepare(now+7)
     assert g['render'].call_count==5
 print('Adjacent tab cache, expiry, rotation and modal exclusion OK')
+
+# The retained panel driver is opt-in. Accept only direct touch devices.
+from unittest.mock import Mock, patch
+for name, direct, accepted in (("Samsung AC3792", True, True), ("s6sy761", True, True),
+                                ("Samsung AC3792", False, False), ("other", True, False)):
+    device = Mock()
+    device.name = name
+    device.input_props.return_value = [g["evdev"].ecodes.INPUT_PROP_DIRECT] if direct else []
+    with patch.object(g["evdev"], "list_devices", return_value=["event"]), \
+         patch.object(g["evdev"], "InputDevice", return_value=device):
+        assert g["touchscreen"]() is (device if accepted else None)
+        assert device.close.called == (not accepted)
