@@ -97,6 +97,42 @@ class TestSpeakerPlayback(unittest.TestCase):
         pcm.snd_pcm_drop.assert_called_once()
         self.assertEqual(pcm.snd_pcm_close.call_count, 2)
 
+    @patch.object(probe, "check_idle")
+    @patch.object(probe, "check_shutdown")
+    @patch.object(probe, "check_route")
+    @patch.object(probe, "report_phase")
+    @patch.object(probe, "dsp_words")
+    @patch.object(probe, "silence_writer")
+    @patch.object(probe, "sample_phase")
+    @patch.object(probe.ct, "CDLL")
+    def test_reprepare(self, load, phase, writer, words, report, route, shutdown, idle):
+        pcm = load.return_value
+        pcm.snd_pcm_open.return_value = pcm.snd_pcm_set_params.return_value = 0
+        pcm.snd_pcm_prepare.return_value = pcm.snd_pcm_drop.return_value = 0
+        pcm.snd_pcm_close.return_value = 0
+        pcm.snd_pcm_state.side_effect = [2, 1] * 3
+        pairs = [{"L": (i,), "R": (i,)} for i in range(6)]
+        phase.side_effect = [[(2, pair)] for pair in pairs]
+        with redirect_stdout(StringIO()) as out:
+            probe.probe_startup(silence_ms=2000, reprepare=True)
+        self.assertIn("Cycle 3", out.getvalue())
+        self.assertEqual([c.args[4] for c in phase.call_args_list], [None] + pairs[:-1])
+        self.assertEqual([c.args for c in route.call_args_list], [(False,)] * 3)
+        pcm.snd_pcm_open.assert_called_once()
+        pcm.snd_pcm_set_params.assert_called_once()
+        self.assertEqual(pcm.snd_pcm_prepare.call_count, 2)
+        self.assertEqual(pcm.snd_pcm_drop.call_count, 3)
+        pcm.snd_pcm_close.assert_called_once()
+        shutdown.assert_called_once()
+        for state, result, error in ((3, 0, "drop"), (1, -5, "reprepare")):
+            pcm.snd_pcm_state.side_effect = [2, state]
+            pcm.snd_pcm_prepare.return_value = result
+            phase.side_effect = [[(2, pair)] for pair in pairs[:2]]
+            with self.assertRaisesRegex(RuntimeError, error):
+                probe.probe_startup(silence_ms=2000, reprepare=True)
+        self.assertEqual(pcm.snd_pcm_close.call_count, 3)
+        self.assertEqual(writer.call_count, 5)
+
     @patch.object(probe, "runtime_states", return_value=["suspended"] * 2)
     @patch.object(probe.Path, "read_bytes", return_value=b"sony,pdx215-generic\0")
     @patch.object(probe, "check_route")

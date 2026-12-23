@@ -354,9 +354,32 @@ def report_phase(trace, label):
         print(f"{elapsed * 1000:.1f}", *(pair[s][i] for i in (flag, temp, 0) for s in "LR"))
 
 
-def probe_startup(*, silence_ms=None):
+def startup_cycle(lib, pcm, word, silence_ms, previous):
+    origin = time.monotonic()
+    require(lib.snd_pcm_state(pcm) == 2, "PCM left PREPARED")
+    # Read the two flags before the longer protection snapshots.
+    first = []
+    for side in "LR":
+        value = word(side + " DSP1 Protection cd " + VMON_FLAG)
+        first.append((side, value, time.monotonic() - origin))
+    trace = sample_phase(lib, pcm, word, origin, previous, duration_ms=silence_ms or 2000)
+    if not silence_ms:
+        return first, trace, None, None
+    transition = time.monotonic() - origin
+    try:
+        refill = silence_writer(lib, pcm)
+        running = sample_phase(lib, pcm, word, time.monotonic(), trace[-1][1], refill)
+    finally:
+        dropped = lib.snd_pcm_drop(pcm)
+    require(dropped == 0 and lib.snd_pcm_state(pcm) == 1, "PCM drop failed")
+    check_route(False)
+    return first, trace, transition, running
+
+
+def probe_startup(*, silence_ms=None, reprepare=False):
     """Observe preparation and optionally start the same PCM with digital silence."""
     require(silence_ms in (None, 500, 2000), "Unexpected preparation interval")
+    require(not reprepare or silence_ms == 2000, "Reprepare requires two seconds of silence")
     check_idle()
     lib = ct.CDLL("libasound.so.2")
     ptr, integer, uint = ct.c_void_p, ct.c_int, ct.c_uint
@@ -364,8 +387,10 @@ def probe_startup(*, silence_ms=None):
     lib.snd_pcm_set_params.argtypes = [ptr, integer, integer, uint, uint, integer, uint]
     lib.snd_pcm_state.argtypes = [ptr]
     lib.snd_pcm_close.argtypes = [ptr]
+    lib.snd_pcm_drop.argtypes = [ptr]
+    lib.snd_pcm_prepare.argtypes = [ptr]
     # ALSA pcm.h constants. Open the playback endpoint without waiting for clients.
-    playback_stream, nonblock, s16_le, interleaved, prepared = 0, 1, 2, 3, 2
+    playback_stream, nonblock, s16_le, interleaved = 0, 1, 2, 3
     pcm = ptr()
     with dsp_words() as word:
         require(lib.snd_pcm_open(ct.byref(pcm), f"hw:{CARD},0".encode(),
@@ -373,33 +398,27 @@ def probe_startup(*, silence_ms=None):
         try:
             require(lib.snd_pcm_set_params(pcm, s16_le, interleaved, 2, RATE, 0, 500000) == 0,
                     "PCM preparation failed")
-            origin = time.monotonic()
-            require(lib.snd_pcm_state(pcm) == prepared, "PCM left PREPARED")
-            # Read the two flags before the longer protection snapshots.
-            first = []
-            for side in "LR":
-                value = word(side + " DSP1 Protection cd " + VMON_FLAG)
-                first.append((side, value, time.monotonic() - origin))
-            trace = sample_phase(lib, pcm, word, origin, duration_ms=silence_ms or 2000)
-            if silence_ms:
-                lib.snd_pcm_drop.argtypes = [ptr]
-                transition = time.monotonic() - origin
-                try:
-                    refill = silence_writer(lib, pcm)
-                    running = sample_phase(lib, pcm, word, time.monotonic(), trace[-1][1], refill)
-                finally:
-                    dropped = lib.snd_pcm_drop(pcm)
-                require(dropped == 0, "PCM drop failed")
+            cycles = [startup_cycle(lib, pcm, word, silence_ms, None)]
+            if reprepare:
+                for _ in range(2):
+                    _, _, _, running = cycles[-1]
+                    previous = running[-1][1]
+                    require(lib.snd_pcm_prepare(pcm) == 0, "PCM reprepare failed")
+                    cycles.append(startup_cycle(lib, pcm, word, silence_ms, previous))
         finally:
             result = lib.snd_pcm_close(pcm)
     require(result == 0, "PCM close failed")
     check_shutdown()
-    for side, value, elapsed in first:
-        print(side, VMON_FLAG, value, f"at {elapsed * 1000:.2f} ms after snd_pcm_set_params")
-    report_phase(trace, "PREPARED, digital mute checked")
-    if silence_ms:
-        print(f"Silence setup began {transition * 1000:.1f} ms after snd_pcm_set_params")
-        report_phase(running, "RUNNING, digital silence")
+    for index, (first, trace, transition, running) in enumerate(cycles):
+        call = "snd_pcm_prepare" if index else "snd_pcm_set_params"
+        if reprepare:
+            print("Cycle", index + 1)
+        for side, value, elapsed in first:
+            print(side, VMON_FLAG, value, f"at {elapsed * 1000:.2f} ms after {call}")
+        report_phase(trace, "PREPARED, digital mute checked")
+        if silence_ms:
+            print(f"Silence setup began {transition * 1000:.1f} ms after {call}")
+            report_phase(running, "RUNNING, digital silence")
     print("Submitted digital silence, suspended" if silence_ms else "No PCM frames submitted, suspended")
 
 
@@ -451,6 +470,8 @@ if __name__ == "__main__":
                       help="Observe both DSPs for two seconds without starting playback")
     mode.add_argument("--silence", type=int, choices=(500, 2000), metavar="{500,2000}",
                       help="Observe preparation for the selected milliseconds, then play two seconds of zeros")
+    mode.add_argument("--reprepare", action="store_true",
+                      help="Repeat the two-second preparation and silence cycle three times on one PCM")
     mode.add_argument("--play", choices=(12, 120), type=int, metavar="{12,120}")
     mode.add_argument("--compare", action="store_true",
                       help="Compare quiet, left, right, stereo and quiet in one stream")
@@ -459,8 +480,8 @@ if __name__ == "__main__":
     mode.add_argument("--levels", action="store_true",
                       help="Use internal microphones for six 1.2-second relative level checks")
     args = parser.parse_args()
-    if args.prepare or args.silence:
-        probe_startup(silence_ms=args.silence)
+    if args.prepare or args.silence or args.reprepare:
+        probe_startup(silence_ms=2000 if args.reprepare else args.silence, reprepare=args.reprepare)
         sys.exit(0)
     compare = args.compare or args.trace
     seconds = 4 * len(LEVEL_PHASES) if args.levels else 4 * len(PHASES) if compare else args.play

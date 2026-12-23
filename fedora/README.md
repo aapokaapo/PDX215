@@ -201,6 +201,22 @@ different values depending on the preparation interval. The right
 word stayed constant. Neither flag timing nor temperature drift
 establishes a physical temperature or a safe gain setting.
 
+To compare the initial preparation with two more on the same PCM,
+run the following test after both amplifiers have suspended. Each
+cycle includes two seconds of preparation and then two seconds of
+**speaker output** with zero input. The test checks digital mute
+after each drop. It calls `snd_pcm_prepare` between cycles without
+reopening the PCM. No microphones or mixer writes are involved.
+
+```sh
+timeout -k 2 40 python3 -B fedora/tests/speaker_playback.py --reprepare
+```
+
+With TEMPMON enabled on both chips, the left raw temperature word
+rose in all three preparations and fell during zero-input playback.
+The right word stayed constant. The change can recur within one
+session. Compare measurements at the same point in the same cycle.
+
 ### Monitored playback test
 
 On a provisioned phone with the speaker route selected, wait for both
