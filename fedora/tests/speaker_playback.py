@@ -26,6 +26,7 @@ SILENCE = bytes(RATE * 4 // 10)
 # samples from the preceding phase. Report the second read, two seconds in.
 PHASES = ("quiet", "left", "right", "stereo", "quiet")
 LEVEL_PHASES = ("quiet", "left-low", "left", "right-low", "right", "quiet")
+INPUT_PEAKS = (0, 4096, 8192, 16384, 24576, 30720, 4096, 0)
 TRACE_FIELDS = METRICS + (VMON_FLAG, "DIAG_F0_STATUS", "DIAG_F0",
                           "DIAG_Z_LOW_DIFF", "RTLOG_STATE")
 
@@ -43,7 +44,8 @@ def expect(name, value):
     require(control(name) == value, f"Unexpected {name}")
 
 
-def check_route(active):
+def check_route(active, index=20):
+    require(index in (17, 20), "Unexpected speaker level")
     require(READY.is_file() and READY.stat().st_size == 0, "Missing calibration marker")
     expect("Headphone Jack", "off")
     expect("RX_CODEC_DMA_RX_0 Audio Mixer MultiMedia1", "off")
@@ -52,7 +54,7 @@ def check_route(active):
         expect(side + " Protected Speaker Switch", "on")
         expect(side + " PCM Source", "1")
         expect(side + " Analog PCM Volume", "0")
-        expect(side + " Digital PCM Volume", "449" if active else "0")
+        expect(side + " Digital PCM Volume", str(129 + 16 * index) if active else "0")
     lines = [s for s in Path("/proc/interrupts").read_text().splitlines() if "cs35l41" in s]
     require(len(lines) == 1, "Missing shared speaker interrupt")
     counts = re.match(r"\s*\d+:((?:\s+\d+)+)\s+\D", lines[0])
@@ -72,8 +74,8 @@ def read_pair(word, previous, fields):
     return rows
 
 
-def sample(previous):
-    check_route(True)
+def sample(previous, index=20):
+    check_route(True, index)
     with dsp_words() as word:
         return read_pair(word, previous, METRICS)
 
@@ -179,11 +181,12 @@ def report_levels(readings, samples):
         require(change > 0, side + " acoustic response did not increase")
 
 
-def tone():
-    # One second, fixed peak 4096/32768 with a 10 ms taper at each end.
+def tone(peak=4096):
+    # One second with a 10 ms taper at each end.
+    require(peak in INPUT_PEAKS, "Unexpected input peak")
     data = bytearray()
     for i in range(RATE):
-        scale = 4096 * min(1, i / 480, (RATE - 1 - i) / 480)
+        scale = peak * min(1, i / 480, (RATE - 1 - i) / 480)
         data.extend(struct.pack("<hh", *(round(scale * math.sin(math.tau * hz * i / RATE))
                                         for hz in (1500, 1000))))
     return [data[i:i+len(SILENCE)] for i in range(0, len(data), len(SILENCE))]
@@ -208,11 +211,18 @@ def stimulus(levels=False):
 
 
 def playback(player, pool, seconds, *, compare=False, readings=None, trace=None, stop=None,
-             windows=None):
+             windows=None, headroom=None):
     levels = readings is not None
     require(not (levels and compare), "Conflicting test modes")
-    patterns = stimulus(levels)
-    sequence = LEVEL_PHASES if levels else PHASES if compare else ()
+    if headroom is not None:
+        require(headroom in (17, 20), "Unexpected speaker level")
+        require(levels and trace is None, "Headroom requires microphone measurements")
+        patterns = {peak: tone(peak) for peak in set(INPUT_PEAKS)}
+        patterns["quiet"] = patterns[0]
+        sequence = INPUT_PEAKS
+    else:
+        patterns = stimulus(levels)
+        sequence = LEVEL_PHASES if levels else PHASES if compare else ()
     phases = [phase for phase in sequence for _ in range(2)] if sequence else ["stereo"] * (seconds // 2)
     require(len(phases) * 2 == seconds, "Invalid stimulus duration")
     previous = None
@@ -226,7 +236,7 @@ def playback(player, pool, seconds, *, compare=False, readings=None, trace=None,
         if index == 1 and trace is not None:
             require(compare and stop is not None, "Trace requires comparison")
             monitor = pool.submit(trace_dsp, stop, trace)
-        pending = pool.submit(sample, previous)
+        pending = pool.submit(sample, previous, headroom) if headroom else pool.submit(sample, previous)
         recording = pool.submit(capture_levels) if levels and index and index % 2 == 0 else None
         start = time.monotonic()
         for block in range(20):
@@ -254,6 +264,15 @@ def playback(player, pool, seconds, *, compare=False, readings=None, trace=None,
         if recording:
             require(recording.done(), "Slow microphone capture")
             readings.append(recording.result())
+            if headroom and phase:
+                # Reject an unreliable step before sending the next louder one.
+                for side in "LR":
+                    marker, noise = readings[-1][side]
+                    floor = max(noise, readings[0][side][0], 1e-9)
+                    require(marker >= 2 * floor, side + " marker too close to noise")
+                    prior = INPUT_PEAKS[len(readings) - 2]
+                    if phase > prior > 0 and INPUT_PEAKS[len(readings)] > phase:
+                        require(marker > readings[-2][side][0], side + " response stopped increasing")
     if monitor is not None:
         stop.set()
         monitor.result(timeout=1)
@@ -261,6 +280,32 @@ def playback(player, pool, seconds, *, compare=False, readings=None, trace=None,
     for _ in range(5):
         player.stdin.write(SILENCE)
     return samples
+
+
+def report_headroom(readings, samples):
+    require(len(readings) == len(INPUT_PEAKS) and len(samples) == 1 + 2 * len(readings),
+            "Incomplete input sweep")
+    print("channel peak input_dB measured_dB difference_dB margin_dB mic_dBFS raw_excursion")
+    exc = 1 + METRICS.index("BDLOG_MAX_EXC")
+    for side in "LR":
+        ref = readings[1][side][0]
+        floor = max(readings[0][side][0], readings[-1][side][0], 1e-9)
+        require(ref >= 2 * floor, side + " unreliable reference")
+        for i, peak in enumerate(INPUT_PEAKS):
+            if not peak:
+                continue
+            marker, noise = readings[i][side]
+            require(marker >= 2 * max(floor, noise), side + " marker too close to noise")
+            expected = 20 * math.log10(peak / INPUT_PEAKS[1])
+            measured = 20 * math.log10(marker / ref)
+            margin = 20 * math.log10(marker / max(noise, floor))
+            print(side, peak, f"{expected:.2f} {measured:.2f} {measured - expected:+.2f} "
+                  f"{margin:.2f} {20 * math.log10(marker / 32768):.2f}", samples[2 * (i + 1)][side][exc])
+        last = INPUT_PEAKS.index(max(INPUT_PEAKS))
+        rise = 20 * math.log10(INPUT_PEAKS[last] / INPUT_PEAKS[last - 1])
+        change = 20 * math.log10(readings[last][side][0] / readings[last - 1][side][0])
+        print(side, f"last input step {rise:+.2f} dB, microphone {change:+.2f} dB")
+    print("Relative response only. No absolute SPL, power or thermal rating.")
 
 
 def report_comparison(samples):
@@ -422,8 +467,13 @@ def probe_startup(*, silence_ms=None, reprepare=False):
     print("Submitted digital silence, suspended" if silence_ms else "No PCM frames submitted, suspended")
 
 
-def run(seconds, *, compare=False, levels=False, trace_mode=False):
+def run(seconds, *, compare=False, levels=False, trace_mode=False, headroom=None):
     check_idle()
+    if headroom is not None:
+        require(headroom in (17, 20), "Unexpected speaker level")
+        expect("Protected Speaker Playback Volume", str(headroom))
+        print("Fixed stereo volume", headroom, flush=True)
+        levels = True
     readings = [] if levels else None
     trace = [] if trace_mode else None
     windows = [] if trace_mode else None
@@ -437,7 +487,7 @@ def run(seconds, *, compare=False, levels=False, trace_mode=False):
             command, stdin=subprocess.PIPE) as player:
         try:
             samples = playback(player, pool, seconds, compare=compare, readings=readings,
-                               trace=trace, stop=stop, windows=windows)
+                               trace=trace, stop=stop, windows=windows, headroom=headroom)
             player.stdin.close()
             require(player.wait(timeout=3) == 0, "Playback failed")
         finally:
@@ -450,7 +500,9 @@ def run(seconds, *, compare=False, levels=False, trace_mode=False):
     check_shutdown()
     if compare:
         report_comparison(samples)
-    if levels:
+    if headroom:
+        report_headroom(readings, samples)
+    elif levels:
         report_levels(readings, samples)
     if trace_mode:
         report_trace(trace, windows)
@@ -479,9 +531,14 @@ if __name__ == "__main__":
                       help="Run the same comparison with additional read-only DSP samples at 10 Hz")
     mode.add_argument("--levels", action="store_true",
                       help="Use internal microphones for six 1.2-second relative level checks")
+    mode.add_argument("--headroom", type=int, choices=(17, 20),
+                      help="Measure the stereo input sweep with microphones at the selected existing level")
     args = parser.parse_args()
     if args.prepare or args.silence or args.reprepare:
         probe_startup(silence_ms=2000 if args.reprepare else args.silence, reprepare=args.reprepare)
+        sys.exit(0)
+    if args.headroom:
+        run(4 * len(INPUT_PEAKS), headroom=args.headroom)
         sys.exit(0)
     compare = args.compare or args.trace
     seconds = 4 * len(LEVEL_PHASES) if args.levels else 4 * len(PHASES) if compare else args.play

@@ -409,6 +409,52 @@ class TestSpeakerPlayback(unittest.TestCase):
                 probe.playback(player, Immediate(), 20, compare=True)
         self.assertEqual(player.stdin.getvalue(), probe.SILENCE * 10)
 
+    def test_headroom_index(self):
+        for index in (0, 18, 21, True):
+            with self.assertRaisesRegex(RuntimeError, "Unexpected speaker level"):
+                probe.playback(Player(), Immediate(), 32, readings=[], headroom=index)
+        with patch.object(probe, "check_route") as route, patch.object(
+                probe, "dsp_words"), patch.object(probe, "read_pair"):
+            probe.sample(None, 17)
+            route.assert_called_once_with(True, 17)
+
+    def test_headroom(self):
+        peaks = (0, 4096, 8192, 16384, 24576, 30720, 4096, 0)
+        self.assertEqual(probe.INPUT_PEAKS, peaks)
+        player, readings = Player(), []
+        capture = [{s: (n/1024, .1) for s in "LR"} for n in peaks]
+        samples = [{s: (i, 0, 0, i, 0) for s in "LR"} for i in range(17)]
+        with patch.object(probe, "sample", side_effect=samples), patch.object(
+                probe, "capture_levels", side_effect=capture):
+            probe.playback(player, Immediate(), 32, readings=readings, headroom=20)
+        for i, n in enumerate(peaks):
+            start = (30 + i * 40) * len(probe.SILENCE)
+            window = player.stdin.getvalue()[start:start+192000]
+            for marker, _ in probe.marker_levels(window).values():
+                self.assertAlmostEqual(marker, n, delta=1)
+        with redirect_stdout(StringIO()) as result:
+            probe.report_headroom(readings, samples)
+        self.assertEqual(result.getvalue().count("30720 17.50 17.50 +0.00"), 2)
+        self.assertIn("last input step +1.94 dB, microphone +1.94 dB", result.getvalue())
+        # A plateau at the highest input is itself a result. No louder step follows.
+        plateau = [pair.copy() for pair in readings]
+        plateau[5]["L"] = plateau[4]["L"]
+        with redirect_stdout(StringIO()) as result:
+            probe.report_headroom(plateau, samples)
+        self.assertIn("L last input step +1.94 dB, microphone +0.00 dB", result.getvalue())
+        plateau[-1]["R"] = (8, .1)
+        with self.assertRaisesRegex(RuntimeError, "reference"), redirect_stdout(StringIO()):
+            probe.report_headroom(plateau, samples)
+        with self.assertRaisesRegex(RuntimeError, "input peak"):
+            probe.tone(32767)
+        capture[2]["R"] = (3, .1)
+        player = Player()
+        with patch.object(probe, "sample", side_effect=samples), patch.object(
+                probe, "capture_levels", side_effect=capture), self.assertRaisesRegex(
+                    RuntimeError, "stopped increasing"):
+            probe.playback(player, Immediate(), 32, readings=[], headroom=17)
+        self.assertEqual(len(player.stdin.getvalue()), 150 * len(probe.SILENCE))
+
     def test_levels(self):
         readings = []
         samples = [{s: (1, 0, 0, i, 0) for s in "LR"} for i in range(13)]

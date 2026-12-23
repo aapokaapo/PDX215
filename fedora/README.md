@@ -321,8 +321,8 @@ coil temperature, electrical power or a safe gain increase.
 
 ### Optional acoustic check
 
-Only `--levels` opens the internal microphones. Run it in a quiet room
-with the internal Mic route selected on MultiMedia2. The test captures
+Both `--levels` and `--headroom` use the internal microphones. Run in a quiet
+room with the internal Mic route selected on MultiMedia2. `--levels` captures
 six 1.2-second samples in memory on the device. It discards the first
 200 ms of each capture to exclude codec startup and saves no recordings.
 It checks both channels for clipping in every remaining second.
@@ -337,6 +337,26 @@ with silence at both ends. Doubling a linear amplitude gives about
 a missing increase or a failed protection check makes the test fail.
 Room noise and device position can affect the result. This check cannot
 determine sound pressure, electrical power or a safe gain setting.
+
+### Measuring response near full-scale input
+
+Run this check only after the short playback and microphone tests pass.
+Keep the phone still in a quiet room with the same internal Mic route.
+Use the current `Protected Speaker Playback Volume` setting as the argument.
+The test accepts 17 (−52 dB) or 20 (−46 dB) and leaves the mixer unchanged.
+
+```sh
+timeout -k 2 57 python3 -B fedora/tests/speaker_playback.py --headroom 20
+```
+
+The test takes eight 1.2-second microphone samples in memory over a
+32-second sequence. It saves no recordings. Between two silent phases,
+the stereo tones use S16 peaks of 4096, 8192, 16384, 24576, 30720 and
+4096. A weak signal or a stalled response stops the test before the next
+increase. The final increase from 24576 to 30720 would give +1.94 dB
+in a linear system. A smaller change indicates reduced response at the
+measured frequencies. These readings cannot establish a safe gain limit
+or identify which part of the audio path limits the signal.
 
 ### Inspecting faults
 
