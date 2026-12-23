@@ -21,9 +21,28 @@ class BuildTests(unittest.TestCase):
         name = 'pdx-watchdog.conf'
         self.assertIn(name, build.inputs[directory].split())
         self.assertIn('[Manager]\nRuntimeWatchdogSec=20s\n', (Path(directory)/name).read_text())
+        self.assertIn("'RuntimeWatchdogSec=20s'", Path('fedora/check.sh').read_text())
         for pkg in ['zram-generator-defaults', 'systemd-oomd-defaults', 'cryptsetup']:
             for file in ['fedora/packages.sh', 'mkosi.conf.d/packages.conf']:
                 self.assertIn(pkg, Path(file).read_text().split())
+
+    def test_wired_audio(self):
+        for pkg in ['alsa-utils', 'alsa-ucm', 'alsa-ucm-utils']:
+            for file in ['fedora/packages.sh', 'mkosi.conf.d/packages.conf']:
+                self.assertIn(pkg, Path(file).read_text().split())
+        directory = Path('fedora/ucm2')
+        profile = 'Xperia-PDX215.conf'
+        hifi = 'Xperia-PDX215-HiFi.conf'
+        for name in (profile, hifi):
+            self.assertIn(name, build.inputs[str(directory)].split())
+            self.assertIn(name, Path('fedora/provision.sh').read_text().split())
+        self.assertIn(f'File "{hifi}"', (directory/profile).read_text())
+        config = (directory/hifi).read_text()
+        devices = {line.split('"')[1] for line in config.splitlines()
+                   if line.startswith('SectionDevice.')}
+        self.assertEqual(devices, {'Mic', 'Headset', 'Headphones'})
+        self.assertIn('CaptureFrontend "MultiMedia2"', config)
+        self.assertIn('PlaybackPCM "hw:${CardId},0"', config)
 
     def test_early_firmware(self):
         with tempfile.TemporaryDirectory() as d:

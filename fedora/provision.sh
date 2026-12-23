@@ -12,6 +12,7 @@ work=$(mktemp -d /run/pdx.XXXXXXXX)
 cd "$work"
 python3 -I -c "import tarfile; tarfile.open('/xperia-files.tar', mode='r|').extractall(filter='data')"
 rpm -q zram-generator-defaults systemd-oomd-defaults cryptsetup bluez atheros-firmware cockpit cockpit-system NetworkManager-wifi podman NetworkManager-wwan ModemManager mobile-broadband-provider-info libqmi-utils openssh-server openssh-clients
+rpm -q alsa-utils alsa-ucm alsa-ucm-utils
 groupadd --system pdx-dashboard
 useradd -m -u 1000 -G pdx-dashboard dashboard
 useradd -m -G wheel -s /bin/bash admin
@@ -39,6 +40,7 @@ install -m755 pdx-keys pdx-led /usr/bin
 install -m755 brightness.sh /usr/bin/pdx-brightness
 install -m644 pdx-idle.conf pdx-keys.sh /etc
 install -Dm644 pdx-watchdog.conf /etc/systemd/system.conf.d/pdx-watchdog.conf
+install -Dm644 -t /usr/share/alsa/ucm2/conf.d/sm8350 Xperia-PDX215.conf Xperia-PDX215-HiFi.conf
 install -Dm644 pdx-keys.conf /etc/systemd/logind.conf.d/pdx-keys.conf
 install -Dm644 dashboard.conf /etc/systemd/system/getty@tty1.service.d/dashboard.conf
 install -m644 pdx-*.service pdx-poweroff.path /etc/systemd/system
@@ -78,7 +80,7 @@ rm -f /xperia-packages /etc/systemd/system/xperia-packages.service
 rm -f /xperia-files.tar /xperia-provision /etc/systemd/system/xperia-provision.service
 : >/etc/machine-id
 echo "Labeling the installed files"
-restorecon -RF /usr/local /usr/bin/pdx-* /etc /home /usr/lib/firmware
+restorecon -RF /usr/local /usr/bin/pdx-* /etc /home /usr/lib/firmware /usr/share/alsa/ucm2/conf.d/sm8350
 echo "Saving guest changes"
 sync
 echo XPERIA_PROVISION_OK >/dev/ttyAMA0

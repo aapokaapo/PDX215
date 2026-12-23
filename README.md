@@ -7,6 +7,8 @@ Fedora only after confirmation on both the workstation and the phone.
 The board kernel lives in [linux-sony-pdx215](https://github.com/aapokaapo/linux-sony-pdx215). For Debian,
 postmarketOS or another distribution, start with that repository. This
 checkout fetches the [pinned board revision](boot/kernel.commit) automatically.
+If you already have an older checkout in `out/linux-sony-pdx215`, move it
+aside before rebuilding or set `KERNEL_DIR` to a clean checkout at the pinned revision.
 
 ![Dashboard showing CPU history, memory, storage and network traffic](docs/images/overview.png)
 
@@ -39,6 +41,8 @@ After setup, choose **one** command. The target selects where Fedora will run. B
 After the [recovery and image checks](docs/install.md#check-the-bootloader), **flash only `boot_a`**, reboot with the cable attached and run **`make install`**. Choose Wi-Fi (default), experimental mobile data, Ethernet or automatic routing. You can also select [ZeroTier, WireGuard and Tailscale](docs/install.md#optional-vpn-software) individually or together. The default skips all three. The phone verifies the transfer in RAM before asking for Volume Up confirmation. For a USB drive, swap the cable for the drive when prompted. The [installer and network options](docs/install.md#install-fedora) explain the hardware requirements and limits.
 
 Use [SSH or Cockpit](fedora/README.md#first-sign-in) to manage Fedora. Both are enabled. Keep `out/` and `stock/` private. They can contain firmware, credentials and signing keys.
+
+The Fedora image includes [ALSA profiles for wired audio and microphones](fedora/README.md#wired-audio-and-microphones). Internal speaker playback remains disabled.
 
 ## Experimental hardware support
 

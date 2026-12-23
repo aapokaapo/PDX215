@@ -88,10 +88,28 @@ Open **Settings → Charge limit** on the touchscreen. The default is 80%. Choos
 
 The dashboard saves the system policy in `/var/lib/pdx-charge/limit`. The Fedora thermal service rechecks it every few seconds and falls back to 80% on missing or invalid input. The assistant-key LED scales to this target. The usual resume threshold is five points below it. A timed hold can also expire, so the configured target is a preference and actual charge may vary. Temperature and battery health checks still apply.
 
+## Wired audio and microphones
+
+The ALSA HiFi profile provides wired headphone output and two alternative
+inputs. Choose `Mic` for the internal microphones or `Headset` for the
+wired headset microphone. They share a capture path. The pinned kernel
+uses MultiMedia1 for playback and MultiMedia2 for capture.
+
+Inspect the available devices on the phone without recording audio.
+
+```sh
+alsaucm -c hw:XperiaPDX215 list _verbs
+alsaucm -c hw:XperiaPDX215 set _verb HiFi list _devices
+alsaucm -c hw:XperiaPDX215 set _verb HiFi get CapturePCM/Mic
+```
+
+The installer does not start a recorder. The profile keeps internal
+speakers disabled while amplifier protection and calibration are under test.
+
 ## Recovery and memory
 
 The phone command line requests a reboot ten seconds after a panic.
-The systemd manager requests a 30-second runtime watchdog. On a
+The systemd manager requests a 20-second runtime watchdog. On a
 physical handset verify the hardware and the effective setting with
 the following read-only checks.
 
@@ -104,10 +122,11 @@ cat /proc/swaps /proc/pressure/memory
 systemctl is-active systemd-oomd
 ```
 
-On the tested XQ-BC52, no watchdog device is available. The runtime
-setting only takes effect when a compatible watchdog is present.
-The APSS register read faulted on retail firmware. Keep the node
-absent. A panic reboot delay cannot recover a complete hang.
+On an XQ-BC52 development build, systemd activated the Gunyah watchdog
+with a 20-second timeout. Reset on expiry remains untested. Keep the
+APSS watchdog node disabled because reading its registers caused a fault
+on retail firmware. A panic reboot delay cannot recover a complete hang.
+
 Fedora configures zram with its distribution defaults. The kernel
 disables zram writeback. The image includes cryptsetup for encrypted
 data volumes. Installation leaves the root filesystem unencrypted.

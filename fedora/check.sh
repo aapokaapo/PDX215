@@ -22,7 +22,14 @@ grep -q '^/dev/zram0[[:space:]]' /proc/swaps
 systemctl is-active --quiet systemd-oomd.service
 test -c /dev/mapper/control
 cryptsetup --version
-grep -qx 'RuntimeWatchdogSec=30s' /etc/systemd/system.conf.d/pdx-watchdog.conf
+grep -qx 'RuntimeWatchdogSec=20s' /etc/systemd/system.conf.d/pdx-watchdog.conf
+command -v alsaucm
+ucm=/usr/share/alsa/ucm2
+test -s "$ucm/conf.d/sm8350/Xperia-PDX215.conf"
+test -s "$ucm/conf.d/sm8350/Xperia-PDX215-HiFi.conf"
+for file in "$ucm"/codecs/{wcd938x/Headphone{,Mic},qcom-lpass/rx-macro/Headphone}{Enable,Disable}Seq.conf; do
+    test -s "$file"
+done
 ip link add dev vpncheck type wireguard
 ip link delete dev vpncheck
 ip -4 rule list | grep -qw main

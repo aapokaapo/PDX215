@@ -27,6 +27,7 @@ host = root/'host'
 dest = root/'phone'
 bundle = root/'device/android/bundle'
 inputs = {
+    'fedora/ucm2': 'Xperia-PDX215.conf Xperia-PDX215-HiFi.conf',
     'dashboard': 'pdx-dashboard dashboard-languages.tsv pdx-touch 90-pdx-dashboard.rules',
     'fedora': 'pdx-bluetooth pdx-wifi-share pdx-install-vpn pdx-wifi pdx-routing.conf',
     'systemd': ('pdx-keys.conf pdx-keys.service pdx-poweroff.service pdx-poweroff.path '
