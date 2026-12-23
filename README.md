@@ -42,7 +42,8 @@ After the [recovery and image checks](docs/install.md#check-the-bootloader), **f
 
 Use [SSH or Cockpit](fedora/README.md#first-sign-in) to manage Fedora. Both are enabled. Keep `out/` and `stock/` private. They can contain firmware, credentials and signing keys.
 
-The Fedora image includes [ALSA profiles for wired audio and microphones](fedora/README.md#wired-audio-and-microphones). Internal speaker playback remains disabled.
+The Fedora image includes [ALSA profiles for wired audio and microphones](fedora/README.md#wired-audio-and-microphones).
+The [experimental speaker route](fedora/README.md#internal-speakers) requires separate provisioning on each handset.
 
 ## Experimental hardware support
 

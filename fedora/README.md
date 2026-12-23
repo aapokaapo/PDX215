@@ -103,13 +103,40 @@ alsaucm -c hw:XperiaPDX215 set _verb HiFi list _devices
 alsaucm -c hw:XperiaPDX215 set _verb HiFi get CapturePCM/Mic
 ```
 
-The installer does not start a recorder. The profile keeps internal
-speakers disabled while amplifier protection and calibration are under test.
+The installer does not start a recorder.
+
+## Internal speakers
+
+The experimental `Speaker` UCM device is for a provisioned XQ-BC52.
+The public image does not include Sony speaker firmware, factory data or
+a factory calibration reader. On a stock build this route stays hidden.
+
+For distribution integrators, load both matching CS35L41 protection
+programs and channel tunings. Apply the handset's own calibration through
+the driver's write-only `DSP1 Calibration` controls. The provisioning
+service must expose a readable, empty `/run/pdx-speakers/ready` file
+only after both channels succeed and remove it when the service stops.
+The file contains no calibration data. Never create it manually to force
+the route. The kernel checks the selected calibration at each start.
+
+On a provisioned phone, close playback clients and disconnect headphones
+before selecting the route. A UCM session should disable `Speaker`
+before switching to `Headphones` because both use MultiMedia1.
+
+```sh
+alsaucm -c hw:XperiaPDX215 set _verb HiFi list _devices
+alsaucm -c hw:XperiaPDX215 set _verb HiFi set _enadev Speaker
+aplay -D plughw:XperiaPDX215,0 stereo.wav
+```
+
+Use a 48 kHz stereo WAV for testing. The kernel enforces minimum analog
+gain and −46 dB digital attenuation during playback. Expect quiet output.
+Only short streams have been tested. Extended use remains unverified.
 
 The [pinned kernel](../boot/kernel.commit) monitors both CS35L41 amplifiers.
 An unreadable interrupt state or a hardware protection event can block
 the affected codec until it is probed again. Inspect the shared interrupt
-and kernel log without enabling speaker playback.
+and kernel log with playback stopped.
 
 ```sh
 grep -i cs35l41 /proc/interrupts
@@ -134,7 +161,7 @@ done
 Both devices reported `suspended` on the XQ-BC52 development build.
 If either device is missing, check the kernel log for probe errors.
 See the [hardware test notes](https://github.com/aapokaapo/linux-sony-pdx215/blob/main/docs/hardware.md#audio-integration)
-for the scope of the muted tests.
+for the scope of the muted and acoustic tests.
 
 ## Recovery and memory
 

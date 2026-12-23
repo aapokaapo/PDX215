@@ -37,7 +37,26 @@ class BuildTests(unittest.TestCase):
             self.assertIn(name, build.inputs[str(directory)].split())
             self.assertIn(name, Path('fedora/provision.sh').read_text().split())
         self.assertIn(f'File "{hifi}"', (directory/profile).read_text())
-        config = (directory/hifi).read_text()
+        config, guard, speaker = (directory/hifi).read_text().partition('If.ProtectedSpeakers {')
+        self.assertTrue(guard)
+        self.assertIn("Control \"name='L Protected Speaker Switch'\"", speaker)
+        self.assertIn('Path "/run/pdx-speakers/ready"', speaker)
+        self.assertIn('True.SectionDevice."Speaker"', speaker)
+        self.assertIn('ConflictingDevice [ "Headphones" ]', speaker)
+        enable, disable = speaker.split('DisableSequence [')
+        route = "name='SEN_MI2S_RX Audio Mixer MultiMedia1'"
+        self.assertIn(f"{route} 1", enable)
+        self.assertIn(f"{route} 0", disable)
+        for side in 'LR':
+            for setting in ('Digital PCM Volume', 'Analog PCM Volume'):
+                self.assertIn(f"name='{side} {setting}' 0", enable)
+            for rx in (1, 2):
+                self.assertIn(f"name='{side} DSP RX{rx} Source' ASPRX1", enable)
+            self.assertIn(f"name='{side} PCM Source' DSP", enable)
+            switch = f"name='{side} Protected Speaker Switch'"
+            self.assertLess(enable.index(switch+' 1'), enable.index(route))
+            self.assertLess(disable.index(route), disable.index(switch+' 0'))
+            self.assertIn(f"name='{side} PCM Source' ASP", disable)
         devices = {line.split('"')[1] for line in config.splitlines()
                    if line.startswith('SectionDevice.')}
         self.assertEqual(devices, {'Mic', 'Headset', 'Headphones'})
