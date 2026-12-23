@@ -5,10 +5,11 @@ import json
 from pathlib import Path
 import struct
 
-# Reference CS35L41 monitor ranges. The Sony coefficient matches below
-# do not establish the units or full scale of the external SD1 stream.
+# Sony XQ-BC52 nominal monitor ranges for signed 16-bit SD1 captures.
 VMON_MV = 12300
 IMON_MA = 2100
+VMON_MV_PER_COUNT = VMON_MV / 32768
+IMON_MA_PER_COUNT = IMON_MA / 32768
 YM_BASE = 0x4e
 CSPL_VERSION = 0x1d2f00
 
@@ -198,7 +199,9 @@ def inspect_vendor(vendor):
 
     check_profiles(read)
     print("Both CS35L41B profile pairs match the expected layout and monitor coefficients.")
-    print("SD1 scale and speaker power limits remain unverified.")
+    print(f"Sony SD1 nominal ranges: VMON {VMON_MV} mV, IMON {IMON_MA} mA at full scale.")
+    print(f"S16 per count: {VMON_MV_PER_COUNT:.9f} mV, {IMON_MA_PER_COUNT:.9f} mA.")
+    print("Speaker power limits remain unverified.")
 
 
 if __name__ == "__main__":

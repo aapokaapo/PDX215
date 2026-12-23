@@ -136,10 +136,13 @@ channel labels, memory offsets and selected coefficients. It checks
 both channel payloads even when the file names look correct. It leaves
 the files untouched and requires no device or TA data.
 
-The coefficients match the [reference CS35L41 monitor ranges](https://github.com/LineageOS/android_kernel_samsung_sm8250/blob/9ac73d6d2540da4708564b26e6e8a800136523e4/include/linux/mfd/cs35l41/calibration.h#L49-L55)
-under specific fixed-point interpretations. The check cannot authenticate
-the files, calibrate the external feedback stream or establish safe
-speaker power. It does not install firmware or enable playback.
+The report uses the Sony nominal SD1 ranges, consistent with the
+[CS35L41 reference definitions](https://github.com/LineageOS/android_kernel_samsung_sm8250/blob/9ac73d6d2540da4708564b26e6e8a800136523e4/include/linux/mfd/cs35l41/calibration.h#L49-L55).
+For signed 16-bit electrical feedback, multiply VMON by 12300/32768
+to get mV and IMON by 2100/32768 to get mA. These factors apply only
+to the matching monitor streams. Microphone samples and DSP logger
+words use other scales. The check cannot authenticate the files or
+establish safe speaker power. It does not install firmware or enable playback.
 
 #### Selecting the speaker route
 

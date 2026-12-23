@@ -181,7 +181,9 @@ class SpeakerProfiles(unittest.TestCase):
                         (root / name).write_bytes(fixture(name))
             with contextlib.redirect_stdout(io.StringIO()) as output:
                 inspect_vendor(root)
-            self.assertIn("remain unverified", output.getvalue())
+            self.assertIn("VMON 12300 mV, IMON 2100 mA", output.getvalue())
+            self.assertIn("0.375366211 mV, 0.064086914 mA", output.getvalue())
+            self.assertIn("Speaker power limits remain unverified", output.getvalue())
             path = root / "firmware/L-cs35l41-dsp1-spk-cali.wmfw"
             path.unlink()
             with self.assertRaises(ValueError):
