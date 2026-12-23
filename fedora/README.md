@@ -120,6 +120,22 @@ An idle interrupt counter alone cannot confirm that protection works.
 Keep the original fault messages when reporting a problem. Leave the
 speaker mixer and calibration controls untouched.
 
+Check whether the amplifiers returned to runtime suspend after audio
+clients closed. These reads do not wake the chips. Run the commands
+on the phone after a few seconds of idle time.
+
+```sh
+for device in /sys/bus/i2c/drivers/cs35l41/*-004[01]; do
+    test -r "$device/power/runtime_status" || continue
+    printf '%s %s\n' "${device##*/}" "$(cat "$device/power/runtime_status")"
+done
+```
+
+Both devices reported `suspended` on the XQ-BC52 development build.
+If either device is missing, check the kernel log for probe errors.
+See the [hardware test notes](https://github.com/aapokaapo/linux-sony-pdx215/blob/main/docs/hardware.md#audio-integration)
+for the scope of the muted tests.
+
 ## Recovery and memory
 
 The phone command line requests a reboot ten seconds after a panic.
