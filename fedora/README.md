@@ -432,6 +432,13 @@ fields stayed constant and every power read returned zero. The flag
 could retain an earlier condition. The measurements do not establish
 coil temperature, electrical power or a safe gain increase.
 
+A separate instrumented kernel on the same board captured simultaneous
+voltage and current samples during protected playback. Both monitors
+responded to the test tone on each channel while the voltage flag stayed
+set and the power field read zero. Treat these two fields as raw DSP
+diagnostics. A zero value alone cannot tell you whether the loudspeaker
+is receiving a signal. The standard image has no SD1 capture endpoint.
+
 ### Optional acoustic check
 
 `--levels`, `--volume-steps` and `--headroom` use the microphones. Run in a quiet
