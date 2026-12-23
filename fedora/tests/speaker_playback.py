@@ -202,20 +202,23 @@ def report_levels(readings, samples):
         require(change > 0, side + " acoustic response did not increase")
 
 
-def tone(peak=4096):
-    # One second with a 10 ms taper at each end.
+def tone(peak=4096, *, hold=False):
     require(peak == 2048 or peak in INPUT_PEAKS, "Unexpected input peak")
+    require(not hold or peak == 4096, "Unexpected sustained input peak")
+    # One continuous phase. Two 50 ms fades keep its sum of squared
+    # samples below four ordinary bursts with 10 ms fades each.
+    frames, fade = (4 * RATE, RATE // 20) if hold else (RATE, RATE // 100)
     data = bytearray()
-    for i in range(RATE):
-        scale = peak * min(1, i / 480, (RATE - 1 - i) / 480)
+    for i in range(frames):
+        scale = peak * min(1, i / fade, (frames - 1 - i) / fade)
         data.extend(struct.pack("<hh", *(round(scale * math.sin(math.tau * hz * i / RATE))
                                         for hz in (1500, 1000))))
     return [data[i:i+len(SILENCE)] for i in range(0, len(data), len(SILENCE))]
 
 
-def stimulus(levels=False):
-    stereo = tone()
-    patterns = {"quiet": [SILENCE] * 10, "stereo": stereo}
+def stimulus(levels=False, *, hold=False):
+    stereo = tone(hold=hold)
+    patterns = {"quiet": [SILENCE] * len(stereo), "stereo": stereo}
     for channel, name in enumerate(("left", "right")):
         blocks = []
         for block in stereo:
@@ -284,9 +287,10 @@ def check_step(readings):
 
 
 def playback(player, pool, seconds, *, compare=False, readings=None, trace=None, stop=None,
-             windows=None, headroom=None, volume_steps=False):
+             windows=None, headroom=None, volume_steps=False, hold=False):
     levels = readings is not None
     require(not (levels and compare), "Conflicting test modes")
+    require(not hold or compare, "Sustained tones require comparison")
     if volume_steps:
         require(levels and trace is None and headroom is None, "Conflicting volume test modes")
         marker = tone(2048)
@@ -300,7 +304,7 @@ def playback(player, pool, seconds, *, compare=False, readings=None, trace=None,
         patterns["quiet"] = patterns[0]
         sequence = INPUT_PEAKS
     else:
-        patterns = stimulus(levels)
+        patterns = stimulus(levels, hold=hold)
         sequence = LEVEL_PHASES if levels else PHASES if compare else ()
     phases = [phase for phase in sequence for _ in range(2)] if sequence else ["stereo"] * (seconds // 2)
     require(len(phases) * 2 == seconds, "Invalid stimulus duration")
@@ -323,6 +327,9 @@ def playback(player, pool, seconds, *, compare=False, readings=None, trace=None,
             pending = pool.submit(sample, previous, current, index < 2)
         recording = pool.submit(capture_levels) if levels and index and index % 2 == 0 else None
         start = time.monotonic()
+        pattern = patterns[phase]
+        # Each four-second phase spans two consecutive telemetry intervals.
+        first = 20 if index and index % 2 == 0 else 0
         for block in range(20):
             if monitor is not None:
                 if monitor.done():
@@ -338,7 +345,7 @@ def playback(player, pool, seconds, *, compare=False, readings=None, trace=None,
                 raise RuntimeError("Slow telemetry")
             if recording and recording.done():
                 recording.result()
-            player.stdin.write(patterns[phase][block % 10])
+            player.stdin.write(pattern[(first + block) % len(pattern)])
         require(pending.done(), "Missing telemetry")
         if windows is not None and index and index % 2 == 0:
             # Second half of each four-second phase, after queued audio.
@@ -556,7 +563,8 @@ def probe_startup(*, silence_ms=None, reprepare=False):
     print("Submitted digital silence, suspended" if silence_ms else "No PCM frames submitted, suspended")
 
 
-def run(seconds, *, compare=False, levels=False, trace_mode=False, headroom=None, volume_steps=False):
+def run(seconds, *, compare=False, levels=False, trace_mode=False, headroom=None,
+        volume_steps=False, hold=False):
     check_idle()
     if headroom is not None:
         require(headroom in (17, 20), "Unexpected speaker level")
@@ -580,7 +588,7 @@ def run(seconds, *, compare=False, levels=False, trace_mode=False, headroom=None
         try:
             samples = playback(player, pool, seconds, compare=compare, readings=readings,
                                trace=trace, stop=stop, windows=windows, headroom=headroom,
-                               volume_steps=volume_steps)
+                               volume_steps=volume_steps, hold=hold)
             player.stdin.close()
             require(player.wait(timeout=3) == 0, "Playback failed")
         finally:
@@ -624,6 +632,8 @@ if __name__ == "__main__":
                       help="Compare quiet, left, right, stereo and quiet in one stream")
     mode.add_argument("--trace", action="store_true",
                       help="Run the same comparison with additional read-only DSP samples at 10 Hz")
+    mode.add_argument("--hold", action="store_true",
+                      help="Trace four-second continuous tones at level 20 with S16 peak 4096")
     mode.add_argument("--levels", action="store_true",
                       help="Use internal microphones for six 1.2-second relative level checks")
     mode.add_argument("--volume-steps", action="store_true",
@@ -641,6 +651,7 @@ if __name__ == "__main__":
     if args.headroom:
         run(4 * len(INPUT_PEAKS), headroom=args.headroom)
         sys.exit(0)
-    compare = args.compare or args.trace
+    compare = args.compare or args.trace or args.hold
     seconds = 4 * len(LEVEL_PHASES) if args.levels else 4 * len(PHASES) if compare else args.play
-    run(seconds, compare=compare, levels=args.levels, trace_mode=args.trace)
+    run(seconds, compare=compare, levels=args.levels, trace_mode=args.trace or args.hold,
+        hold=args.hold)

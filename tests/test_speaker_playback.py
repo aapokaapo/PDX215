@@ -435,6 +435,34 @@ class TestSpeakerPlayback(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     probe.report_comparison(invalid)
 
+    def test_hold_continuity_and_input_budget(self):
+        player = Player()
+        with patch.object(probe, "sample", return_value={}) as sample:
+            probe.playback(player, Immediate(), 20, compare=True, hold=True)
+        self.assertEqual(sample.call_count, 11)
+        self.assertTrue(all(call.args[1] == 20 for call in sample.call_args_list))
+        raw = player.stdin.getvalue()
+        size = len(probe.SILENCE)
+        self.assertEqual(len(raw), 235 * size)
+        self.assertEqual(raw[:70 * size], probe.SILENCE * 70)
+        self.assertEqual(raw[190 * size:], probe.SILENCE * 45)
+        stereo = struct.unpack("<384000h", raw[150 * size:190 * size])
+        burst = struct.unpack("<96000h", b"".join(probe.tone()))
+        for side, period in enumerate((32, 48)):
+            mono = struct.unpack("<384000h", raw[(70 + 40 * side) * size:(110 + 40 * side) * size])
+            samples = stereo[side::2]
+            self.assertEqual(mono[side::2], samples)
+            self.assertFalse(any(mono[1 - side::2]))
+            self.assertEqual((samples[0], samples[-1]), (0, 0))
+            self.assertEqual(max(map(abs, samples)), 4096)
+            # Include every one-second boundary and the second telemetry interval.
+            self.assertEqual(samples[2400:-2400-period], samples[2400+period:-2400])
+            self.assertLess(sum(v*v for v in samples), 4 * sum(v*v for v in burst[side::2]))
+        with self.assertRaises(RuntimeError):
+            probe.tone(8192, hold=True)
+        with self.assertRaises(RuntimeError):
+            probe.playback(Player(), Immediate(), 12, hold=True)
+
     def test_compare_requires_initial_guard(self):
         player = Player()
         with patch.object(probe, "sample", side_effect=RuntimeError("fault")):

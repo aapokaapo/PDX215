@@ -387,6 +387,24 @@ departures can still hide changes below the DSP's resolution or between
 reads. The Sony descriptors do not specify a conversion to watts or
 degrees Celsius.
 
+### Continuous four-second tones
+
+After a successful comparison and return to idle, keep the phone away
+from your ears and leave the mixer at 20 (−46 dB).
+
+```sh
+timeout -k 2 42 python3 -B fedora/tests/speaker_playback.py --hold
+```
+
+This runs the same five phases and DSP checks as `--trace`. Each active
+phase now uses one continuous four-second tone with a 50 ms fade at
+each end. The test plays L at 1500 Hz, R at 1000 Hz, then both together.
+It keeps the S16 peak at 4096 and the sum of squared input samples below
+that of the four one-second bursts in each original phase. This comparison
+describes the digital input only. It cannot establish the speaker's
+continuous power rating. The test leaves the mixer unchanged and does
+not open the microphones.
+
 On one XQ-BC52, both channels reported `BDLOG_VMON_LOW_FLAG=1` in all
 204 pairs, even as the excursion peaks rose in order. The temperature
 fields stayed constant and every power read returned zero. The flag
