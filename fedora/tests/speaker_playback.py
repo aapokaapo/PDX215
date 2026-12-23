@@ -4,8 +4,10 @@ import argparse
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext, suppress
 import ctypes as ct
+from hashlib import sha256
 import math
 import multiprocessing
+import os
 from pathlib import Path
 import re
 import resource
@@ -235,9 +237,15 @@ def stimulus(levels=False, *, hold=False):
     return patterns
 
 
-@contextmanager
 def locked_volume():
-    """Only lock the shared mixer element for a single read/modify/readback."""
+    return locked_element(VOLUME)
+
+
+@contextmanager
+def locked_element(name):
+    """Use one exclusive ALSA handle for each allowed control."""
+    preload = name in ("L DSP1 Preload Switch", "R DSP1 Preload Switch")
+    require(preload or name == VOLUME, "Unknown speaker control")
     lib = alsa_api()
     ptr = ct.c_void_p
     def bind(name, result, *args):
@@ -252,8 +260,9 @@ def locked_volume():
     bind("info_get_max", ct.c_long, ptr)
     bind("lock", ct.c_int, ptr, ptr)
     bind("value_set_id", None, ptr, ptr)
-    bind("value_get_integer", ct.c_long, ptr, ct.c_uint)
-    bind("value_set_integer", None, ptr, ct.c_uint, ct.c_long)
+    kind = "boolean" if preload else "integer"
+    bind("value_get_" + kind, ct.c_int if preload else ct.c_long, ptr, ct.c_uint)
+    bind("value_set_" + kind, None, ptr, ct.c_uint, ct.c_long)
     bind("write", ct.c_int, ptr, ptr)
 
     handle = ptr()
@@ -262,32 +271,33 @@ def locked_volume():
     value = ct.create_string_buffer(lib.snd_ctl_elem_value_sizeof())
 
     def read():
-        require(lib.snd_ctl_elem_read(handle, value) >= 0, "Cannot read speaker volume")
-        return lib.snd_ctl_elem_value_get_integer(value, 0)
+        require(lib.snd_ctl_elem_read(handle, value) >= 0, f"Cannot read {name}")
+        return getattr(lib, "snd_ctl_elem_value_get_" + kind)(value, 0)
 
     def write(target, authorize=None):
-        require(target in (0, 20, 17, 18, 19), "Unexpected speaker level")
-        lib.snd_ctl_elem_value_set_integer(value, 0, target)
+        require(target in ((0, 1) if preload else (0, 20, 17, 18, 19)), "Unexpected speaker level")
+        getattr(lib, "snd_ctl_elem_value_set_" + kind)(value, 0, target)
         if authorize:
             authorize()
         rc = lib.snd_ctl_elem_write(handle, value)
-        require(rc >= 0, f"Cannot set speaker volume to {target} ({rc})")
-        require(read() == target, f"Cannot verify speaker volume {target}")
+        require(rc >= 0, f"Cannot set {name} to {target} ({rc})")
+        require(read() == target, f"Cannot verify {name} {target}")
 
     require(lib.snd_ctl_open(ct.byref(handle), f"hw:{CARD}".encode(), 0) >= 0,
             "Cannot open speaker mixer")
     try:
         lib.snd_ctl_elem_info_set_interface(info, 2)  # SND_CTL_ELEM_IFACE_MIXER
-        lib.snd_ctl_elem_info_set_name(info, VOLUME.encode())
+        lib.snd_ctl_elem_info_set_name(info, name.encode())
         require(lib.snd_ctl_elem_info(handle, info) >= 0 and
-                lib.snd_ctl_elem_info_get_type(info) == 2 and  # INTEGER
+                lib.snd_ctl_elem_info_get_type(info) == (1 if preload else 2) and
                 lib.snd_ctl_elem_info_get_count(info) == 1 and
                 lib.snd_ctl_elem_info_is_readable(info) and lib.snd_ctl_elem_info_is_writable(info) and
-                lib.snd_ctl_elem_info_get_min(info) == 0 and lib.snd_ctl_elem_info_get_max(info) == 20,
+                (preload or (lib.snd_ctl_elem_info_get_min(info) == 0 and
+                             lib.snd_ctl_elem_info_get_max(info) == 20)),
                 "Unexpected speaker mixer")
         lib.snd_ctl_elem_info_get_id(info, ident)
         lib.snd_ctl_elem_value_set_id(value, ident)
-        require(lib.snd_ctl_elem_lock(handle, ident) >= 0, "Speaker volume busy")
+        require(lib.snd_ctl_elem_lock(handle, ident) >= 0, f"{name} busy")
         yield read, write
     finally:
         # The kernel releases this file's element lock on close, even on failure.
@@ -295,28 +305,35 @@ def locked_volume():
 
 
 @contextmanager
-def temporary_volume():
-    expect(VOLUME, "20")
-    guard = StepGuard()
-
+def cleanup_on_exit():
+    """Unwind mixer cleanup on terminal loss or an ordinary timeout."""
     def interrupt(signum, frame):
         raise SystemExit(128 + signum)
 
     handlers = {sig: signal.signal(sig, interrupt) for sig in (signal.SIGHUP, signal.SIGTERM)}
     try:
-        yield guard
+        yield
     finally:
-        original = sys.exc_info()[1]
-        guard.done.set()
+        for sig, handler in handlers.items():
+            signal.signal(sig, handler)
+
+
+@contextmanager
+def temporary_volume():
+    expect(VOLUME, "20")
+    guard = StepGuard()
+    with cleanup_on_exit():
         try:
-            guard.restore()
-        except Exception as error:
-            if original is None:
-                raise
-            original.add_note(f"Speaker cleanup: {error}")
+            yield guard
         finally:
-            for sig, handler in handlers.items():
-                signal.signal(sig, handler)
+            original = sys.exc_info()[1]
+            guard.done.set()
+            try:
+                guard.restore()
+            except Exception as error:
+                if original is None:
+                    raise
+                original.add_note(f"Speaker cleanup: {error}")
 
 
 def step_sample(previous, target):
@@ -752,6 +769,89 @@ def startup_cycle(lib, pcm, word, silence_ms, previous):
     return first, trace, transition, running
 
 
+def installed_tuning():
+    """Pin the handset files before checking the DSP against each WMDR payload."""
+    from fedora.tests.speaker_profiles import check_tuning, protection_defaults
+
+    hashes = {"L": "a8024721cca0e67d662596e0cfc5bb7a0eb10bc5d8f2529e4a5ac4014e95bb82",
+              "R": "069ffe5ea84abf135f221bcf05c660e84743a72b62d4a9fbbf3a06ab19236076"}
+    profiles = {}
+    for side in "LR":
+        stem = Path("/usr/lib/firmware/cirrus") / f"cs35l41-dsp1-spk-prot-sony-pdx215-{side.lower()}"
+        program = stem.with_suffix(".wmfw").read_bytes()
+        payload = stem.with_suffix(".bin").read_bytes()
+        require(sha256(program).hexdigest() ==
+                "beb2cd753ac109e568f01213161ccfdab04ad527456b8ee6e2e55c80560f88ba" and
+                sha256(payload).hexdigest() == hashes[side], side + " unexpected protection files")
+        require(protection_defaults(program)["CAL_AMBIENT"] == 23, "Unexpected ambient default")
+        profiles[side] = check_tuning(payload, stem.name, side, "prot")
+    return profiles
+
+
+def register_position(ranges, start, count):
+    """Locate a contiguous range in the CS35L41 debugfs registers file."""
+    rows = 0
+    last = -4
+    for line in ranges.splitlines():
+        require(re.fullmatch(r"[0-9a-f]+-[0-9a-f]+", line), "Invalid regmap range")
+        lo, hi = (int(value, 16) for value in line.split("-"))
+        require(last < lo <= hi and not ((lo | hi) & 3), "Unexpected regmap stride or order")
+        if lo <= start and start + 4 * (count - 1) <= hi:
+            return (rows + (start - lo) // 4) * 18
+        rows += (hi - lo) // 4 + 1
+        last = hi
+    raise RuntimeError("Missing contiguous tuning region")
+
+
+def verify_ym(directory, expected, side):
+    """Read only the volatile UNPACK24 view, including the two unpacked tail words."""
+    from fedora.tests.speaker_profiles import TUNING_START
+
+    require(len(expected) == 1470, "Invalid protection word count")
+    start = 0x03400000 + 4 * TUNING_START
+    pos = register_position((directory / "range").read_text(), start, len(expected))
+    with (directory / "registers").open("rb", buffering=0) as registers:
+        for offset in range(0, len(expected), 32):
+            block = expected[offset:offset+32]
+            data = os.pread(registers.fileno(), 18 * len(block), pos + 18 * offset)
+            require(len(data) == 18 * len(block), side + " short DSP read")
+            for index, value in enumerate(block):
+                row = data[18 * index:18 * (index + 1)]
+                address = start + 4 * (offset + index)
+                require(row == f"{address:07x}: {value:08x}\n".encode(),
+                        f"{side} invalid read or tuning mismatch at YM word {TUNING_START + offset + index}")
+
+
+def verify_preloaded():
+    """Check one preloaded HALO at a time, before its program starts."""
+    check_idle()
+    profiles = installed_tuning()
+    maps = {}
+    for side, chip in (("L", "4-0040"), ("R", "4-0041")):
+        node = Path("/sys/bus/i2c/drivers/cs35l41") / chip / "of_node"
+        require((node / "sound-name-prefix").read_bytes() == side.encode() + b"\0" and
+                (node / "cirrus,subsystem-id").read_bytes() == b"sony-pdx215\0",
+                "Unexpected amplifier mapping")
+        maps[side] = Path("/sys/kernel/debug/regmap") / chip
+        require(all((maps[side] / f).is_file() for f in ("range", "registers")),
+                "Missing CS35L41 debugfs registers")
+        expect(side + " DSP1 Firmware", "9")
+    with (cleanup_on_exit(), locked_element("L DSP1 Preload Switch") as left,
+          locked_element("R DSP1 Preload Switch") as right):
+        require(left[0]() == right[0]() == 0, "DSP already preloaded")
+        try:
+            for side, (_, write) in (("L", left), ("R", right)):
+                try:
+                    write(1)
+                    verify_ym(maps[side], profiles[side], side)
+                finally:
+                    write(0)
+                print(side, "1470 protection tuning words matched before DSP start")
+        finally:
+            check_shutdown()
+    print("Both preloads released, no PCM opened, suspended")
+
+
 def probe_startup(*, silence_ms=None, reprepare=False):
     """Observe preparation and optionally start the same PCM with digital silence."""
     require(silence_ms in (None, 500, 2000), "Unexpected preparation interval")
@@ -869,6 +969,8 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--prepare", action="store_true",
                       help="Observe both DSPs for two seconds without starting playback")
+    mode.add_argument("--verify-tuning", action="store_true",
+                      help="Compare the preloaded Sony tuning against DSP memory via debugfs")
     mode.add_argument("--silence", type=int, choices=(500, 2000), metavar="{500,2000}",
                       help="Observe preparation for the selected milliseconds, then play two seconds of zeros")
     mode.add_argument("--reprepare", action="store_true",
@@ -887,6 +989,9 @@ if __name__ == "__main__":
     mode.add_argument("--headroom", type=int, choices=(17, 20),
                       help="Measure the stereo input sweep with microphones at the selected existing level")
     args = parser.parse_args()
+    if args.verify_tuning:
+        verify_preloaded()
+        sys.exit(0)
     if args.volume_steps:
         run(4 * len(VOLUME_PHASES), volume_steps=True)
         sys.exit(0)

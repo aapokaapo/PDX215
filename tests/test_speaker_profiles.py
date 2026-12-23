@@ -8,8 +8,9 @@ import struct
 import tempfile
 import unittest
 
-from fedora.tests.speaker_profiles import (SPEAKER_ACDB, check_profiles, inspect_vendor,
-                                           protection_defaults, speaker_acdb)
+from fedora.tests.speaker_profiles import (SPEAKER_ACDB, check_profiles, check_tuning,
+                                           inspect_vendor, program_memory, protection_defaults,
+                                           speaker_acdb)
 
 
 def acdb_fixture(**changes):
@@ -105,7 +106,7 @@ def program(prot):
         return struct.pack("<II", 0x11000000 + offset, len(data)) + data
 
     layout = block(0, [0, 0, 0, 0x400a4, 0x1b00, 0, 0, 0, 0, 2,
-                       0xcd, 0x1d2f00, 0x94, 0x4e, 0, 0])
+                       0xcd, 0x1d2f00, 0x94, 0x4e, 0x0e, 0x7e9])
     if prot:
         layout += descriptor()
     first = block(0x94, [1, 0, 0, 0, 0x50102, 0, 0, 23])
@@ -163,6 +164,28 @@ def fixture(name):
 
 
 class SpeakerProfiles(unittest.TestCase):
+    def test_halo_algorithm_memory_layout(self):
+        for prot in (True, False):
+            image = b"".join(program(prot)[:4])
+            self.assertEqual(program_memory(image, prot)[14], 14)
+            for index in (12, 13, 14, 15):
+                # First region starts at byte 48. Mutate each base and size
+                # independently, including the formerly ignored YM fields.
+                bad = bytearray(image)
+                byte = 3 * index
+                bad[48 + (byte ^ 3)] ^= 1
+                with self.assertRaisesRegex(ValueError, "XM layout"):
+                    program_memory(bytes(bad), prot)
+
+    def test_packed_payload_and_unpacked_tail_are_contiguous(self):
+        for mode, count in (("prot", 1470), ("cali", 274)):
+            for side in "LR":
+                name = f"firmware/{side}-cs35l41-dsp1-spk-{mode}.bin"
+                words = check_tuning(fixture(name), name, side, mode)
+                self.assertEqual(len(words), count)
+                self.assertEqual(words[:-2], tuple(coefficients(mode == "prot", side == "L")))
+                self.assertEqual(words[-2:], struct.unpack(">II", unpacked_tail(mode == "prot", side == "L")))
+
     def test_control_metadata_independent_of_initial_values(self):
         image = b"".join(program(True)[:4])
         meta = descriptor()

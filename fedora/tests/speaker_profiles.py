@@ -11,7 +11,8 @@ VMON_MV = 12300
 IMON_MA = 2100
 VMON_MV_PER_COUNT = VMON_MV / 32768
 IMON_MA_PER_COUNT = IMON_MA / 32768
-YM_BASE = 0x4e
+YM_BASE = 0x0e
+TUNING_START = 116
 CSPL_VERSION = 0x1d2f00
 XM_BASE = 0x94
 # Sony CSPL algorithm (0xcd), word offsets and WMFW access flags.
@@ -43,7 +44,7 @@ def check_coefficients(records, offsets, protection, side):
     packed = records[0x12]
     start = ((YM_BASE * 3) & ~3) + offsets[0x12]
     tail = YM_BASE * 4 + offsets[0x06]
-    if (start != 180 * 3 or len(packed) != (4404 if protection else 816)
+    if (start != TUNING_START * 3 or len(packed) != (4404 if protection else 816)
             or tail != (start + len(packed)) // 3 * 4 or len(records[0x06]) != 8):
         raise ValueError("Unexpected packed or unpacked YM range")
     words = list(packed_words(packed))
@@ -73,6 +74,7 @@ def check_coefficients(records, offsets, protection, side):
                 or words[1042:1046] != [7, 9, 11, voltage]
                 or words[1070] != int(ratio * (1 << 19))):
             raise ValueError("Unexpected protection monitor coefficients")
+    return (*words, *struct.unpack(">II", records[0x06]))
 
 
 def unique_fields(pairs):
@@ -110,7 +112,7 @@ def check_tuning(blob, name, side, mode):
 
     channel = "Left" if side == "L" else "Right"
     protection = mode == "prot"
-    check_coefficients(records, offsets, protection, side)
+    words = check_coefficients(records, offsets, protection, side)
     parts = records[0xfe00].rsplit(b"\\", 3)
     prefix = "Prot&Act" if protection else "Calibration"
     if (parts[-3:-1] != [b"PDX-215_PVT", f"Tuning{channel}".encode()]
@@ -130,6 +132,7 @@ def check_tuning(blob, name, side, mode):
     }
     if not isinstance(metadata, dict) or any(metadata.get(k) != v for k, v in expected.items()):
         raise ValueError(f"Wrong speaker tuning metadata: {name}")
+    return words
 
 
 def wmfw_string(data, pos, width):
@@ -227,8 +230,10 @@ def program_memory(blob, protection):
             raise ValueError("Unexpected WMFW region")
         pos = end
     # Match the codec's HALO and CSPL layout before naming any words.
-    if ([xm.get(i) for i in (3, 4, 9, 10, 11, 12, 13)]
-            != [0x400a4, 0x1b00, 2, 0xcd, CSPL_VERSION, XM_BASE, YM_BASE]):
+    # wmfw_halo_alg_hdr stores XM base, XM size, YM base and YM size
+    # after the ID and version. Word 13 is the XM size, not the YM base.
+    if ([xm.get(i) for i in (3, 4, 9, 10, 11, 12, 13, 14, 15)]
+            != [0x400a4, 0x1b00, 2, 0xcd, CSPL_VERSION, XM_BASE, 0x4e, YM_BASE, 0x7e9]):
         raise ValueError("Unexpected XM layout")
     if protection and not found_cspl:
         raise ValueError("Missing CSPL algorithm descriptor")

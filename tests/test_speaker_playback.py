@@ -3,9 +3,11 @@
 from concurrent.futures import Future
 from contextlib import nullcontext, redirect_stdout
 from io import BytesIO, StringIO
+from pathlib import Path
 import struct
+import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from fedora import speaker_status as status
 from fedora.tests import speaker_playback as probe
@@ -27,6 +29,75 @@ class Immediate:
 
 
 class TestSpeakerPlayback(unittest.TestCase):
+    def test_preload_memory_bounds(self):
+        words = tuple(range(1470))
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory / "range").write_text("0-4\n3400000-3401ff4\n")
+            # HALO YM base = 14. Packed offset 308 starts at word 116.
+            rows = b"".join(f"{0x34001d0 + 4*i:07x}: {w:08x}\n".encode()
+                            for i, w in enumerate(words))
+            path = directory / "registers"
+            prefix = bytes(118 * 18)
+            path.write_bytes(prefix + rows)
+            probe.verify_ym(directory, words, "L")
+            for index in (0, 603, 1467, 1468, 1469):
+                bad = list(words)
+                bad[index] ^= 1
+                with self.assertRaisesRegex(RuntimeError, f"YM word {116 + index}"):
+                    probe.verify_ym(directory, bad, "R")
+            for data in (rows[:-1], rows[18:] + rows[:18], rows.replace(b"00000000", b"XXXXXXXX")):
+                path.write_bytes(prefix + data)
+                with self.assertRaises(RuntimeError):
+                    probe.verify_ym(directory, words, "L")
+            for ranges in ("0-3", "0-8\n8-c", "garbage", "3400000-34018c0\n34018c8-3401ff4"):
+                with self.assertRaises(RuntimeError):
+                    probe.register_position(ranges, 0x34001d0, 1470)
+
+    @patch.object(probe, "alsa_api")
+    def test_preload_is_boolean(self, api):
+        lib = api.return_value
+        for obj in ("id", "info", "value"):
+            getattr(lib, "snd_ctl_elem_" + obj + "_sizeof").return_value = 256
+        for op in ("open", "elem_info", "elem_read", "elem_write", "elem_lock"):
+            getattr(lib, "snd_ctl_" + op).return_value = 0
+        lib.snd_ctl_elem_info_get_type.return_value = 1
+        lib.snd_ctl_elem_info_get_count.return_value = 1
+        lib.snd_ctl_elem_value_get_boolean.side_effect = [0, 1, 0]
+        with probe.locked_element("L DSP1 Preload Switch") as (read, write):
+            self.assertEqual(read(), 0)
+            write(1)
+            write(0)
+            with self.assertRaises(RuntimeError):
+                write(20)
+        lib.snd_ctl_elem_info_get_min.assert_not_called()
+        lib.snd_ctl_elem_info_get_max.assert_not_called()
+        lib.snd_ctl_elem_value_set_integer.assert_not_called()
+        self.assertEqual(lib.snd_ctl_elem_write.call_count, 2)
+        lib.snd_ctl_close.assert_called_once()
+
+    @patch.object(probe, "check_idle")
+    @patch.object(probe, "installed_tuning", return_value={"L": (), "R": ()})
+    @patch.object(probe, "expect")
+    @patch.object(probe.Path, "is_file", return_value=True)
+    @patch.object(probe, "check_shutdown")
+    @patch.object(probe, "verify_ym")
+    @patch.object(probe, "locked_element")
+    def test_preload_cleanup(self, lock, verify, shutdown, *unused):
+        for busy, failure in ((True, None), (False, None), (False, OSError()), (False, SystemExit())):
+            left, right = Mock(), Mock()
+            lock.side_effect = [nullcontext((lambda: 0, left)), nullcontext((lambda: busy, right))]
+            verify.side_effect = [failure, None]
+            shutdown.reset_mock()
+            failure_type = RuntimeError if busy else type(failure)
+            outcome = self.assertRaises(failure_type) if busy or failure is not None else nullcontext()
+            nodes = [b"L\0", b"sony-pdx215\0", b"R\0", b"sony-pdx215\0"]
+            with patch.object(probe.Path, "read_bytes", side_effect=nodes), redirect_stdout(StringIO()), outcome:
+                probe.verify_preloaded()
+            self.assertEqual(left.call_args_list, [] if busy else [call(1), call(0)])
+            self.assertEqual(right.call_args_list, [] if busy or failure else [call(1), call(0)])
+            self.assertEqual(shutdown.call_count, int(not busy))
+
     @patch.object(probe, "check_route")
     @patch.object(probe, "read_pair")
     @patch.object(probe.time, "sleep")

@@ -147,6 +147,30 @@ to the matching monitor streams. Microphone samples and DSP logger
 words use other scales. The check cannot authenticate the files or
 establish safe speaker power. It does not install firmware or enable playback.
 
+#### Verifying the transfer on a provisioned phone
+
+Use an idle XQ-BC52 with the speaker route selected, headphones unplugged,
+both amplifiers suspended and both DSP preload switches off. This optional
+test requires access to the ALSA controls and the CS35L41 regmap files
+in debugfs. Use a trusted checkout on the phone.
+
+```sh
+sudo timeout -k 5 25 python3 -I -B fedora/tests/speaker_playback.py --verify-tuning
+```
+
+The test checks the installed program and tuning file hashes against the
+tested Sony release. It locks both preload switches, temporarily enables
+one at a time and reads back 1,470 words per side before DSP startup.
+The HALO algorithm header places the YM base at word 14. The packed
+coefficients start at YM word 116 and the unpacked tail at word 1584.
+Once the DSP runs it can change that memory, even with no audio input.
+
+The test opens no PCM, reads no factory partition and changes no gain.
+It releases each preload and checks that both amplifiers suspend. After
+an interrupted test, verify both preload switches are off before playback.
+A match confirms the coefficient transfer. Current and voltage feedback,
+coil temperature and limiting under load still need separate tests.
+
 #### Comparing Android playback gains
 
 If the same vendor tree also contains
