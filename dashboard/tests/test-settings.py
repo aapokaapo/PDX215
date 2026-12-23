@@ -66,3 +66,60 @@ with tempfile.TemporaryDirectory() as directory:
     ]:
         check(80,args,expected)
 print('Fedora and dashboard agree on timeouts, charge limits and invalid input')
+
+# Exercise the real key hooks against isolated sysfs and ALSA stand-ins.
+with tempfile.TemporaryDirectory() as directory:
+    work = Path(directory)
+    level = work/'brightness'
+    (work/'actual_brightness').symlink_to(level)
+    script = (root/'boot/brightness.sh').read_text()
+    script = script.replace('/sys/class/backlight/pdx215',directory).replace('/run/',directory+'/')
+    adjust = work/'adjust'
+    adjust.write_text(script)
+    adjust.chmod(0o700)
+    mixer = work/'amixer'
+    mixer.write_text("""#!/bin/sh
+set -eu
+[ "$1" != -q ] || shift
+[ "$1" = -c ] && [ "$2" = XperiaPDX215 ] || exit 1
+[ "$4" = 'name=Protected Speaker Playback Volume' ] || exit 1
+case "$3" in
+    cget) echo "  : values=$(cat volume)" ;;
+    cset) echo "$5" >volume ;;
+    *) exit 1 ;;
+esac
+""")
+    mixer.chmod(0o700)
+    hook = (root/'boot/pdx-keys.sh').read_text().replace('/bin/pdx-brightness',str(adjust))
+    hook = hook.replace('/run/',directory+'/').replace('/usr/bin/amixer',str(mixer))
+    hook = hook.replace('/sys/bus/i2c/drivers/cs35l41/',directory+'/').replace('/dev/kmsg',directory+'/kmsg')
+    def key(direction):
+        subprocess.run(['sh','-c',hook,'hook','volume-'+direction,'down'],cwd=work,check=True)
+    level.write_text('32')
+    for direction,target in [('up',2047),('down',32)]:
+        for i in range(33):
+            prev = int(level.read_text())
+            key(direction)
+            value = int(level.read_text())
+            assert value==min(2047,prev+64) if direction=='up' else value==max(32,prev-64)
+        assert value==target
+    for invalid in ['2048','4095','-1','0','1x']:
+        assert subprocess.run([adjust,invalid]).returncode==2 and int(level.read_text())==32
+    (work/'pdx-speakers').mkdir()
+    (work/'pdx-speakers/ready').touch()
+    volume = work/'volume'
+    volume.write_text('20')
+    for i in range(2):
+        state=work/f'0-004{i}/power/runtime_status'
+        state.parent.mkdir(parents=True)
+        state.write_text('active')
+    for direction,target in [('up',20),('down',19),('up',20)]:
+        key(direction)
+        assert int(volume.read_text())==target and int(level.read_text())==32
+    volume.write_text('0')
+    key('down')
+    assert int(volume.read_text())==0 and int(level.read_text())==32
+    state.write_text('suspended')
+    key('up')
+    assert int(volume.read_text())==0 and int(level.read_text())==96
+print('Side keys, stereo volume bounds and normal brightness sweeps OK')

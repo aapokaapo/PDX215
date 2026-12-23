@@ -2079,6 +2079,7 @@ def idle_buttons():
                 yield row,value,412+102*i,173+115*row,94,64,enabled
 
 
+normal_max = 2047  # ANA6707 normal mode, without the separate HBM command.
 brightness = None
 requested_level = None
 level_due = 0
@@ -2098,7 +2099,7 @@ def slider_hit(point):
 def move_slider(x):
     global requested_level
     left,_,width = slider()
-    requested_level = max(32,min(4095,round((x-left)*4095/width)))
+    requested_level = max(32,min(normal_max,round((x-left)*normal_max/width)))
 
 
 def sync_brightness(now):
@@ -2119,7 +2120,7 @@ def sync_brightness(now):
             if os.pwrite(fd,data,0)!=len(data):
                 raise OSError
         brightness = int(os.pread(fd,16,0))
-        if not 1<=brightness<=4095:
+        if not 1<=brightness<=normal_max:
             raise ValueError
     except (OSError,ValueError):
         brightness = None
@@ -2134,11 +2135,11 @@ def draw_brightness():
     if portrait:
         box(20,1017,508,145)
     label(40 if portrait else 369,1061 if portrait else 124,'Kirkkaus nyt',22,white,True)
-    value = '–' if brightness is None else f'{max(1,round(brightness*100/4095))} %'
+    value = '–' if brightness is None else f'{max(1,round(brightness*100/normal_max))} %'
     centered(465 if portrait else 1056,1061 if portrait else 124,value,21,mint)
     box(x,y-5,w,10,'45596b',5)
     if brightness is not None:
-        fill = w*brightness/4095
+        fill = w*brightness/normal_max
         box(x,y-5,fill,10,mint,5)
         box(x+fill-16,y-16,32,32,white,16)
 

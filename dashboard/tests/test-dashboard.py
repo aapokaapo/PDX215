@@ -556,15 +556,24 @@ with patch.dict(os.environ,LISTEN_PID=str(os.getpid()),LISTEN_FDNAMES='care:brig
             g['orient'](angle)
             g['screen_transform'](ctx)
             x,y,w = g['slider']()
+            sweep = []
+            for px in range(int(w)+1):
+                g['move_slider'](x+px)
+                sweep.append(g['requested_level'])
+            assert sweep[0]==32 and sweep[-1]==2047 and sweep==sorted(sweep)
+            for px in reversed(range(int(w)+1)):
+                g['move_slider'](x+px)
+                assert g['requested_level']==sweep[px]
+            g['requested_level']=None
             def physical(ratio):
                 return [round(n*1.5) for n in ctx.user_to_device(x+w*ratio,y)]
             drag = g['Drag']()
             assert drag.feed(0,1,*physical(.5))
             assert drag.feed(10000000,2,*physical(.75))
             assert drag.feed(20000000,3,*physical(1.03))
-            assert g['page']==5 and g['dim_menu'] and g['requested_level']==4095
+            assert g['page']==5 and g['dim_menu'] and g['requested_level']==2047
             g['sync_brightness'](3)
-            write.assert_called_with(4,b'4095',0)
+            write.assert_called_with(4,b'2047',0)
             finger = g['Finger'](1643,3839)
             x1,y1=physical(.8)
             x2,y2=physical(-.03)

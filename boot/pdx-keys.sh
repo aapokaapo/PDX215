@@ -3,9 +3,36 @@
 # PDX215. Arguments are a fixed key name and down/up.
 # Replace a branch with your command. For example, /bin/pdx-keys toggle
 # for assistant:down. Only short tasks here, each runs in its own process.
+# Keep brightness in recovery and when no calibrated speaker pair is active.
+adjust() {
+    if [ -f /run/pdx-speakers/ready ] && [ -x /usr/bin/amixer ]; then
+        set -- "$1" /sys/bus/i2c/drivers/cs35l41/*-004[01]/power/runtime_status
+        if [ "$#" = 3 ] && [ "$(cat "$2")" = active ] && [ "$(cat "$3")" = active ]; then
+            # Serialize concurrent key hooks. Never write either codec's raw gain.
+            exec 9>/run/pdx-speaker-volume.lock
+            /usr/bin/flock -w 1 9 || return 1
+            ctl="name=Protected Speaker Playback Volume"
+            if state=$(/usr/bin/amixer -c XperiaPDX215 cget "$ctl" 2>/dev/null); then
+                value=$(printf '%s\n' "$state" | sed -n 's/^  : values=\([0-9][0-9]*\)$/\1/p')
+                [ "$value" -ge 0 ] && [ "$value" -le 20 ] || return 1
+                if [ "$1" = up ]; then
+                    [ "$value" -lt 20 ] || return 0
+                    value=$((value+1))
+                else
+                    [ "$value" -gt 0 ] || return 0
+                    value=$((value-1))
+                fi
+                /usr/bin/amixer -q -c XperiaPDX215 cset "$ctl" "$value"
+                return $?
+            fi
+        fi
+    fi
+    /bin/pdx-brightness "$1"
+}
+
 case "$1:$2" in
-    volume-up:down)   /bin/pdx-brightness up ;;
-    volume-down:down) /bin/pdx-brightness down ;;
+    volume-up:down)   adjust up || exit 1 ;;
+    volume-down:down) adjust down || exit 1 ;;
     assistant:down)
         /bin/pdx-keys vibrate
         # The Fedora LED client is absent in RAM recovery.

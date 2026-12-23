@@ -130,7 +130,28 @@ aplay -D plughw:XperiaPDX215,0 stereo.wav
 ```
 
 Use a 48 kHz stereo WAV for testing. The kernel enforces minimum analog
-gain and −46 dB digital attenuation during playback. Expect quiet output.
+gain and at least 46 dB of digital attenuation during playback.
+
+The side keys adjust the speakers while both calibrated amplifiers are
+active. When they are idle the keys adjust screen brightness in steps
+of 64, within the panel's normal 32–2047 range. The dashboard brightness
+slider stays available during playback. Recovery keeps brightness keys.
+
+Use the shared ALSA control to set a level before or during playback.
+Zero mutes both speakers. Levels 1–20 span −84 to −46 dB in 2 dB steps.
+The upper limit is the previously tested quiet level. The driver
+applies a live request on the next protection poll (about 100 ms).
+The requested value is separate from the raw digital volume readback,
+which returns to mute on stop. Leave both analog gain controls at zero.
+These commands show the setting, select level 17 and mute the pair.
+
+```sh
+amixer -c XperiaPDX215 cget 'name=Protected Speaker Playback Volume'
+amixer -c XperiaPDX215 cset 'name=Protected Speaker Playback Volume' 17
+amixer -c XperiaPDX215 cset 'name=Protected Speaker Playback Volume' 0
+```
+
+Set the control back to 20 for the fixed-level diagnostics below.
 
 ### Read-only speaker status
 
