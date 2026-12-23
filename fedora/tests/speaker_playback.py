@@ -30,7 +30,7 @@ PHASES = ("quiet", "left", "right", "stereo", "quiet")
 LEVEL_PHASES = ("quiet", "left-low", "left", "right-low", "right", "quiet")
 INPUT_PEAKS = (0, 4096, 8192, 16384, 24576, 30720, 4096, 0)
 VOLUME = "Protected Speaker Playback Volume"
-VOLUME_PHASES = ("quiet", 20, 21, 22, 23, 20, "quiet")
+VOLUME_PHASES = ("quiet", 20, 17, 18, 19, 20, "quiet")
 TRACE_FIELDS = METRICS + (VMON_FLAG, "DIAG_F0_STATUS", "DIAG_F0",
                           "DIAG_Z_LOW_DIFF", "RTLOG_STATE")
 
@@ -49,7 +49,7 @@ def expect(name, value):
 
 
 def check_route(active, index=20, ramp=False):
-    require(index in (17, 20, 21, 22, 23), "Unexpected speaker level")
+    require(index in (17, 18, 19, 20), "Unexpected speaker level")
     require(READY.is_file() and READY.stat().st_size == 0, "Missing calibration marker")
     if active:
         expect(VOLUME, str(index))
@@ -62,7 +62,7 @@ def check_route(active, index=20, ramp=False):
         expect(side + " Analog PCM Volume", "0")
         name = side + " Digital PCM Volume"
         target = 129 + 16 * index if active else 0
-        if active and ramp and side == "L":
+        if active and ramp:
             raw = control(name)
             require(raw.isdecimal() and target - 96 <= int(raw) <= target, "Unexpected " + name)
         else:
@@ -266,7 +266,7 @@ def locked_volume():
         return lib.snd_ctl_elem_value_get_integer(value, 0)
 
     def write(target, authorize=None):
-        require(target in (0, 20, 21, 22, 23), "Unexpected speaker level")
+        require(target in (0, 20, 17, 18, 19), "Unexpected speaker level")
         lib.snd_ctl_elem_value_set_integer(value, 0, target)
         if authorize:
             authorize()
@@ -283,7 +283,7 @@ def locked_volume():
                 lib.snd_ctl_elem_info_get_type(info) == 2 and  # INTEGER
                 lib.snd_ctl_elem_info_get_count(info) == 1 and
                 lib.snd_ctl_elem_info_is_readable(info) and lib.snd_ctl_elem_info_is_writable(info) and
-                lib.snd_ctl_elem_info_get_min(info) == 0 and lib.snd_ctl_elem_info_get_max(info) == 43,
+                lib.snd_ctl_elem_info_get_min(info) == 0 and lib.snd_ctl_elem_info_get_max(info) == 20,
                 "Unexpected speaker mixer")
         lib.snd_ctl_elem_info_get_id(info, ident)
         lib.snd_ctl_elem_value_set_id(value, ident)
@@ -321,7 +321,7 @@ def temporary_volume():
 
 def step_sample(previous, target):
     # The feeder has already committed the change. This worker only reads.
-    time.sleep(0.25)
+    time.sleep(1.0)
     return sample(previous, target)
 
 
@@ -439,7 +439,7 @@ class StepGuard:
                 self.owned = set(transition)
 
     def change(self, old, target):
-        require((old, target) in ((20, 21), (21, 22), (22, 23), (23, 20)),
+        require((old, target) in ((20, 17), (17, 18), (18, 19), (19, 20)),
                 "Unexpected speaker step")
         # Only the PCM feeder writes. Re-check after every potentially slow
         # mixer lookup. No queued task can change volume after cancellation.
@@ -451,7 +451,7 @@ class StepGuard:
             self.owned = {target}
 
     def restore(self):
-        if not self.owned.intersection((21, 22, 23)):
+        if not self.owned.intersection((17, 18, 19)):
             return
         with locked_volume() as (read, write):
             try:
@@ -492,7 +492,7 @@ def check_step(readings):
         print(side, "level", index, f"change {delta:+.2f} dB, margin {20 * math.log10(marker / floor):.2f} dB",
               flush=True)
         require(abs(delta - 2 * (index - 20)) <= 1.5, side + " unexpected volume response")
-        if index > 20:
+        if i > 2:
             require(marker > readings[-2][side][0], side + " response stopped increasing")
 
 
@@ -506,7 +506,7 @@ def playback(player, pool, seconds, *, compare=False, readings=None, trace=None,
         require(levels and trace is None and headroom is None and stop is not None,
                 "Volume steps require microphones and a stop event")
         marker = tone(2048, hold=True)
-        patterns = {n: marker for n in (20, 21, 22, 23)}
+        patterns = {n: marker for n in (20, 17, 18, 19)}
         patterns["quiet"] = [SILENCE] * 10
         sequence = VOLUME_PHASES
     elif headroom is not None:
@@ -883,7 +883,7 @@ if __name__ == "__main__":
     mode.add_argument("--levels", action="store_true",
                       help="Use internal microphones for six 1.2-second relative level checks")
     mode.add_argument("--volume-steps", action="store_true",
-                      help="Temporarily set stereo levels 20–23 and back to 20 with microphone checks")
+                      help="Temporarily set stereo levels 20, 17, 18, 19 and 20 with microphone checks")
     mode.add_argument("--headroom", type=int, choices=(17, 20),
                       help="Measure the stereo input sweep with microphones at the selected existing level")
     args = parser.parse_args()

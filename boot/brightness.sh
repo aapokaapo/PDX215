@@ -4,10 +4,15 @@ set -eu
 bl=/sys/class/backlight/pdx215
 [ -e "$bl/brightness" ] || exit 1
 [ "$#" = 1 ] || exit 2
+# Serialise slider and key updates. Closing fd 9 releases even after SIGKILL.
+exec 9>/run/pdx-brightness.lock
+if command -v flock >/dev/null; then
+    flock -x 9
+else
+    busybox flock -x 9
+fi
 case "$1" in
     up|down)
-        mkdir /run/pdx-brightness || exit 1
-        trap 'if command -v busybox >/dev/null; then busybox rmdir /run/pdx-brightness; else rmdir /run/pdx-brightness; fi' EXIT
         value=$(cat "$bl/actual_brightness") || value=$(cat "$bl/brightness")
         [ "$value" -gt 0 ] || exit 0
         [ "$value" -le 2047 ] || value=2047

@@ -127,6 +127,67 @@ class BuildTests(unittest.TestCase):
         self.assertFalse(success('check', b'XPERIA_CHECK_OK incomplete'))
         self.assertFalse(success('check', b'NO_XPERIA_CHECK_OK'))
 
+    def test_block_rescan(self):
+        import subprocess
+        init = Path("boot/init.c").read_text()
+        body = init[init.index("enum { RESCAN"):init.index("static void stop(")]
+        stub = r"""
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <assert.h>
+#include <string.h>
+#include <stdio.h>
+struct root_device { char name[64], parent[64], path[72]; };
+struct linux_dirent64 { unsigned d_reclen; char d_name[16]; };
+enum medium { USB, UFS };
+static int scans, listed, missing, failure, guards, error;
+static int open_dir(void) { listed=0; return ++scans; }
+#define open(path,flags) open_dir()
+#define close(fd) ((void)(fd))
+#define transport(a,b) USB
+#define usb_path(link) 0
+#define userdata(a,b) 0
+#define matches(dev,id) 1
+#define protect(dev) (guards++,failure)
+static int getdents64(int dir,struct linux_dirent64 *d,int n)
+{
+    if (listed++) return 0;
+    *d=(struct linux_dirent64){sizeof(*d),"sdb1"};
+    return sizeof(*d);
+}
+static int readlink(const char *name,char *link,int n)
+{
+    if (scans<=missing) { errno=error; return -1; }
+    return snprintf(link,n,"/devices/usb1/block/sdb/sdb1");
+}
+"""
+        exercise = r"""
+int main(void)
+{
+    struct root_device root={0};
+    unsigned char id[16]={0};
+    missing=1; error=ENOENT;
+    assert(scan(&root,USB,id,0)==1 && scans==2 && !strcmp(root.path,"/dev/sdb1"));
+    scans=0; missing=50; error=ENODEV;
+    assert(scan(&root,USB,id,0)==0 && scans==4);
+    scans=0; error=EACCES;
+    assert(scan(&root,USB,id,0)==-1 && scans==1);
+    root=(struct root_device){0};
+    scans=0; error=ENOENT;
+    assert(scan(&root,USB,id,1)==-1 && !guards);
+    scans=0; missing=1; failure=1;
+    assert(scan(&root,USB,NULL,1)==-1 && guards==1 && scans==2);
+    scans=0; failure=0;
+    assert(scan(&root,USB,id,1)==0 && guards==2 && scans==2);
+}
+"""
+        with tempfile.TemporaryDirectory() as d:
+            binary = Path(d)/"scan"
+            subprocess.run(["cc", "-Wall", "-Werror", "-x", "c", "-", "-o", binary],
+                           input=stub+body+exercise, text=True, check=True)
+            subprocess.run([binary], check=True)
+
     def test_storage_selection(self):
         with patch.dict('os.environ',clear=True):
             self.assertEqual(build.selected_target(),'ufs')

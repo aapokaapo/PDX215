@@ -38,7 +38,9 @@ static int protect(const char *dev)
 
 // Do not set the parent disk read-only when the root is one of its
 // partitions. Protect every other internal partition before the first mount.
-static int scan(struct root_device *root, enum medium target,
+enum { RESCAN = -2 };
+
+static int scan_once(struct root_device *root, enum medium target,
                 const unsigned char *uuid, int guard)
 {
     char data[4096] __attribute__((aligned(8)));
@@ -56,6 +58,13 @@ static int scan(struct root_device *root, enum medium target,
             snprintf(sys,sizeof(sys),"/sys/class/block/%s",name);
             snprintf(dev,sizeof(dev),"/dev/%s",name);
             int len=readlink(sys,link,sizeof(link)-1);
+            if (len<0 && (errno==ENOENT || errno==ENODEV)) {
+                // A directory entry can disappear between getdents and readlink.
+                // Only listing is best effort. Never approve a partial guard pass.
+                if (!uuid && !guard) continue;
+                close(dir);
+                return RESCAN;
+            }
             if (len<=0 || len>=(int)sizeof(link)-1) goto fail;
             link[len]=0;
             char *parent=strstr(link,"/block/");
@@ -88,6 +97,17 @@ static int scan(struct root_device *root, enum medium target,
 fail:
     close(dir);
     return -1;
+}
+
+static int scan(struct root_device *root, enum medium target,
+                const unsigned char *uuid, int guard)
+{
+    for (int attempt=0; attempt<4; attempt++) {
+        int result=scan_once(root,target,uuid,guard);
+        if (result!=RESCAN) return result;
+    }
+    // Discovery has an outer retry loop. Protection must finish in full.
+    return guard ? -1 : 0;
 }
 
 static void stop(const char *why)

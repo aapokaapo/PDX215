@@ -376,12 +376,12 @@ class TestSpeakerPlayback(unittest.TestCase):
         interrupts.return_value = " 173: 0 0 0 0 msmgpio 36 Level cs35l41, cs35l41"
         probe.check_route(True)
         for raw in ("353", "401", "448"):
-            with patch.dict(route, {"L Digital PCM Volume": raw}):
+            with patch.dict(route, {"L Digital PCM Volume": raw, "R Digital PCM Volume": raw}):
                 probe.check_route(True, ramp=True)
                 with self.assertRaises(RuntimeError):
                     probe.check_route(True)
         for key, raw in (("L Digital PCM Volume", "352"), ("L Digital PCM Volume", "450"),
-                         ("R Digital PCM Volume", "401"), ("Protected Speaker Playback Volume", "43")):
+                         ("R Digital PCM Volume", "352"), ("Protected Speaker Playback Volume", "43")):
             with patch.dict(route, {key: raw}), self.assertRaises(RuntimeError):
                 probe.check_route(True, ramp=True)
         for key in route:
@@ -604,10 +604,10 @@ class TestSpeakerPlayback(unittest.TestCase):
         guard.last = probe.time.monotonic()
         def fail_during_read():
             guard.fail(RuntimeError("DSP stopped"))
-            return 21
+            return 17
         with patch.object(probe, "locked_volume", return_value=nullcontext((fail_during_read, write))):
             with self.assertRaisesRegex(RuntimeError, "DSP stopped"):
-                guard.change(21, 22)
+                guard.change(17, 18)
         write.assert_not_called()
         guard.player.kill.assert_called_once_with()
 
@@ -615,13 +615,13 @@ class TestSpeakerPlayback(unittest.TestCase):
         guard = Mock()
         guard.max_gap = .1
         player = Player()
-        capture = [{s: (n, 0.1) for s in "LR"} for n in (0, 10, 12.59, 15.85, 19.95, 10, 0)]
+        capture = [{s: (n, 0.1) for s in "LR"} for n in (0, 10, 5.01, 6.31, 7.94, 10, 0)]
         with patch.object(probe, "sample", return_value={}), patch.object(
                 probe, "capture_levels", side_effect=capture), patch.object(
                 probe, "step_sample", return_value={}) as step, redirect_stdout(StringIO()):
             probe.playback(player, Immediate(), 28, readings=[], guard=guard, stop=probe.Event())
         self.assertEqual([call.args for call in guard.change.call_args_list],
-                         [(20, 21), (21, 22), (22, 23), (23, 20)])
+                         [(20, 17), (17, 18), (18, 19), (19, 20)])
         for i in range(7):
             start = (30 + i * 40) * len(probe.SILENCE)
             for value, _ in probe.marker_levels(player.stdin.getvalue()[start:start+192000]).values():
@@ -637,7 +637,7 @@ class TestSpeakerPlayback(unittest.TestCase):
                     probe, "step_sample", return_value={}) as step, redirect_stdout(StringIO()), \
                     self.assertRaises(RuntimeError):
                 probe.playback(Player(), Immediate(), 28, readings=[], guard=guard, stop=probe.Event())
-            step.assert_called_once_with({}, 21)
+            step.assert_called_once_with({}, 17)
 
     def test_volume_guard_aborts_before_first_raise(self):
         guard = probe.StepGuard()
@@ -658,19 +658,19 @@ class TestSpeakerPlayback(unittest.TestCase):
         step.assert_not_called()
 
     def test_volume_restore(self):
-        for current in (0, 20, 22, 23, 43):
+        for current in (0, 20, 18, 19, 43):
             write = Mock()
             with patch.object(probe, "control", return_value="20"), patch.object(
                     probe, "locked_volume", return_value=nullcontext((lambda: current, write))), \
                     self.assertRaisesRegex(RuntimeError, "test failure"):
                 with probe.temporary_volume() as guard:
-                    guard.owned = {22}
+                    guard.owned = {18}
                     raise RuntimeError("test failure")
-            if current == 22:
+            if current == 18:
                 write.assert_called_once_with(20)
             else:
                 write.assert_not_called()
-        with patch.object(probe, "control", return_value="21"):
+        with patch.object(probe, "control", return_value="17"):
             with self.assertRaises(RuntimeError), probe.temporary_volume():
                 self.fail("unexpected start")
 
@@ -678,10 +678,10 @@ class TestSpeakerPlayback(unittest.TestCase):
         for mute_error in (None, OSError("mute rejected")):
             write = Mock(side_effect=[OSError("blocked"), mute_error])
             with patch.object(probe, "control", return_value="20"), patch.object(
-                    probe, "locked_volume", return_value=nullcontext((lambda: 23, write))), \
+                    probe, "locked_volume", return_value=nullcontext((lambda: 19, write))), \
                     self.assertRaisesRegex(RuntimeError, "DSP fault") as result:
                 with probe.temporary_volume() as guard:
-                    guard.owned = {23}
+                    guard.owned = {19}
                     raise RuntimeError("DSP fault")
             self.assertEqual([x.args[0] for x in write.call_args_list], [20, 0])
             self.assertIn("Unverified" if mute_error else "verified mute",
@@ -697,15 +697,15 @@ class TestSpeakerPlayback(unittest.TestCase):
         lib.snd_ctl_elem_info_get_type.return_value = 2
         lib.snd_ctl_elem_info_get_count.return_value = 1
         lib.snd_ctl_elem_info_get_min.return_value = 0
-        lib.snd_ctl_elem_info_get_max.return_value = 43
-        lib.snd_ctl_elem_value_get_integer.side_effect = [20, 21, 0, 0, 21, 21]
+        lib.snd_ctl_elem_info_get_max.return_value = 20
+        lib.snd_ctl_elem_value_get_integer.side_effect = [20, 17, 0, 0, 17, 17]
         guard = probe.StepGuard()
         guard.last = probe.time.monotonic()
         guard.ready.set()
         guard.sample_ready.set()
-        guard.change(20, 21)
+        guard.change(20, 17)
         with self.assertRaisesRegex(RuntimeError, "externally"):
-            guard.change(21, 22)
+            guard.change(17, 18)
         guard.restore()  # manual mute
         self.assertEqual(lib.snd_ctl_elem_write.call_count, 1)
         self.assertEqual(lib.snd_ctl_close.call_count, 3)
@@ -714,17 +714,17 @@ class TestSpeakerPlayback(unittest.TestCase):
         self.assertEqual(seq[seq.index("snd_ctl_elem_write")+1], "snd_ctl_elem_read")
         self.assertIs(lib.snd_ctl_elem_write.call_args.args[0], lib.snd_ctl_elem_lock.call_args_list[0].args[0])
         with self.assertRaisesRegex(RuntimeError, "verify"):
-            guard.change(21, 22)
+            guard.change(17, 18)
         lib.snd_ctl_elem_lock.return_value = -16
         with self.assertRaisesRegex(RuntimeError, "busy"):
-            guard.change(21, 22)
+            guard.change(17, 18)
         self.assertEqual(lib.snd_ctl_close.call_count, 5)
         guard.player = Mock()
         lib.snd_ctl_elem_lock.return_value = 0
-        lib.snd_ctl_elem_value_get_integer.side_effect = [21]
+        lib.snd_ctl_elem_value_get_integer.side_effect = [17]
         lib.snd_ctl_elem_value_set_integer.side_effect = lambda *a: guard.fail(RuntimeError("trip"))
         with self.assertRaisesRegex(RuntimeError, "trip"):
-            guard.change(21, 22)
+            guard.change(17, 18)
         self.assertEqual(lib.snd_ctl_elem_write.call_count, 2)
         for target in (0, 19, 23, 24, 43):
             with self.assertRaisesRegex(RuntimeError, "Unexpected speaker step"):

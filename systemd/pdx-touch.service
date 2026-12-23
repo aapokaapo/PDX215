@@ -23,7 +23,8 @@ DevicePolicy=closed
 DeviceAllow=/dev/i2c-3 rw
 CapabilityBoundingSet=
 RestrictAddressFamilies=AF_UNIX
-Restart=no
+Restart=on-failure
+RestartSec=2s
 
 [Install]
 WantedBy=multi-user.target

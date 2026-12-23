@@ -195,17 +195,14 @@ of 64, within the panel's normal 32–2047 range. The dashboard brightness
 slider stays available during playback. Recovery keeps brightness keys.
 
 Use the shared ALSA control to set a level before or during playback.
-Zero mutes both speakers. Levels 1–43 span −84 to 0 dB in 2 dB steps.
-The kernel starts at 20 (−46 dB). A mixer service can restore a saved
-level. Check the level before playback and start low with the phone
-away from your ears. Level 43 matches Sony's digital setting. Continuous
-output at this level has not been validated on the Linux audio path.
+Zero mutes both speakers. Levels 1–20 span −84 to −46 dB in 2 dB steps.
+The kernel caps both channels at 20 while coil temperature and DSP
+limiting remain unverified. Keep the phone away from your ears.
 
-On start, resume or unmute, the left speaker starts 12 dB below the
-selected level. It reaches 6 dB below after about 2.2 seconds and
-the selected level after another second. The right speaker plays at
-the selected level from the start. The next protection poll applies
-volume changes. The normal polling interval after startup is 100 ms.
+Both channels start 12 dB below the selected level on start, resume or
+unmute. They reach 6 dB below after about 2.2 seconds and the selected
+level after another second. Increases during playback use 1/8 dB steps.
+Decreases and mute apply on the next check without a ramp.
 The requested value is separate from the raw digital volume readback,
 which returns to mute on stop. Leave both analog gain controls at zero.
 These commands show the setting, select level 17 and mute the pair.
@@ -442,9 +439,9 @@ timeout -k 5 55 python3 -B fedora/tests/speaker_playback.py --volume-steps
 ```
 
 The test holds the input peak at 2048 out of 32768 and requests levels
-20, 21, 22, 23 and 20 between two quiet intervals. It checks both
+20, 17, 18, 19 and 20 between two quiet intervals. It checks both
 digital volume readbacks and the protection DSPs. Seven short microphone
-captures stay in memory. Each step should add about 2 dB. A weak signal,
+captures stay in memory. The first change drops 6 dB. Each rise adds 2 dB. A weak signal,
 clipping, a missing increase or a deviation greater than 1.5 dB from the
 expected change stops the test. This measures relative response only.
 

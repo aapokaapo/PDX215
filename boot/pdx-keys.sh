@@ -17,7 +17,11 @@ adjust() {
             value=$(printf '%s\n' "$state" | sed -n 's/^  : values=\([0-9][0-9]*\)$/\1/p')
             maximum=$(printf '%s\n' "$state" | sed -n 's/^  ; type=INTEGER,.*min=0,max=\([0-9][0-9]*\),step=[01]$/\1/p')
             [ "$value" -ge 0 ] && [ "$value" -le "$maximum" ] || return 1
-            if [ "$1" = up ]; then
+            # Older kernels still advertise unity. Never request above -46 dB.
+            [ "$maximum" -le 20 ] || maximum=20
+            if [ "$value" -gt "$maximum" ]; then
+                value=$maximum
+            elif [ "$1" = up ]; then
                 [ "$value" -lt "$maximum" ] || return 0
                 value=$((value+1))
             else

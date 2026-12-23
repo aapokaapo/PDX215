@@ -98,6 +98,17 @@ esac
     def key(direction):
         subprocess.run(['sh','-c',hook,'hook','volume-'+direction,'down'],cwd=work,check=True)
     level.write_text('32')
+    # Kill the actual hook with its lock held, then acquire it from a new hook.
+    pause = script.replace('case "$1" in', 'echo locked; read -r line; case "$1" in')
+    with subprocess.Popen(['sh','-c',pause,'adjust','up'], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as proc:
+        try:
+            assert proc.stdout.readline().strip()=='locked'
+            assert subprocess.run(['flock','-n',work/'pdx-brightness.lock','true']).returncode==1
+        finally:
+            proc.kill()
+            proc.wait(timeout=2)
+    subprocess.run([adjust,'32'],timeout=2,check=True)
     for direction,target in [('up',2047),('down',32)]:
         for i in range(33):
             prev = int(level.read_text())
@@ -121,11 +132,12 @@ esac
         key(direction)
         assert int(volume.read_text())==target and int(level.read_text())==32
     maximum.write_text('43')
-    for target in [*range(21,44),43]:
+    volume.write_text('43')
+    for target in [20,20]:
         key('up')
         assert int(volume.read_text())==target and int(level.read_text())==32
     key('down')
-    assert int(volume.read_text())==42
+    assert int(volume.read_text())==19
     volume.write_text('0')
     key('down')
     assert int(volume.read_text())==0 and int(level.read_text())==32
