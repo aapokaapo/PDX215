@@ -16,7 +16,8 @@ import time
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from fedora.speaker_status import CARD, FAULTS, METRICS, READY, dsp_words, require, runtime_states
+from fedora.speaker_status import (CARD, FAULTS, METRICS, READY, VMON_FLAG, dsp_words,
+                                   require, runtime_states)
 
 RATE = 48000
 SILENCE = bytes(RATE * 4 // 10)
@@ -24,7 +25,8 @@ SILENCE = bytes(RATE * 4 // 10)
 # samples from the preceding phase. Report the second read, two seconds in.
 PHASES = ("quiet", "left", "right", "stereo", "quiet")
 LEVEL_PHASES = ("quiet", "left-low", "left", "right-low", "right", "quiet")
-TRACE_FIELDS = METRICS + ("DIAG_F0_STATUS", "DIAG_F0", "DIAG_Z_LOW_DIFF", "RTLOG_STATE")
+TRACE_FIELDS = METRICS + (VMON_FLAG, "DIAG_F0_STATUS", "DIAG_F0",
+                          "DIAG_Z_LOW_DIFF", "RTLOG_STATE")
 
 
 def control(name):
@@ -88,7 +90,7 @@ def trace_dsp(stop, trace):
             stop.wait(0.1 - (end - start))
 
 
-def report_trace(trace):
+def report_trace(trace, windows=None):
     require(len(trace) >= 2, "Incomplete trace")
     gaps = [b[0] - a[0] for a, b in zip(trace[:-1], trace[1:], strict=True)]
     print(f"{len(trace)} DSP pairs over {trace[-1][0] - trace[0][0]:.2f} s,"
@@ -98,6 +100,20 @@ def report_trace(trace):
             values = [pair[side][i] for _, pair in trace]
             print(side, name, "raw", min(values), max(values),
                   "nonzero", sum(v != 0 for v in values))
+    if windows is None:
+        return
+    require(len(windows) == len(PHASES), "Incomplete phase timing")
+    print("Host feed windows, BDLOG_VMON_LOW_FLAG nonzero / readings")
+    flag = 1 + TRACE_FIELDS.index(VMON_FLAG)
+    for phase, (start, end) in zip(PHASES, windows, strict=True):
+        # A trace read takes <100 ms. Exclude reads spanning either
+        # boundary. These are host observations, not DAC timestamps.
+        pairs = [pair for t, pair in trace if start + 0.1 < t < end]
+        require(len(pairs) >= 5, "Insufficient trace coverage for " + phase)
+        for side in "LR":
+            count = sum(pair[side][flag] != 0 for pair in pairs)
+            print(phase, side, f"{count}/{len(pairs)}")
+    print("The low-voltage flag alone cannot establish a fault or validate temperature.")
 
 
 def check_mics():
@@ -190,7 +206,8 @@ def stimulus(levels=False):
     return patterns
 
 
-def playback(player, pool, seconds, *, compare=False, readings=None, trace=None, stop=None):
+def playback(player, pool, seconds, *, compare=False, readings=None, trace=None, stop=None,
+             windows=None):
     levels = readings is not None
     require(not (levels and compare), "Conflicting test modes")
     patterns = stimulus(levels)
@@ -228,6 +245,9 @@ def playback(player, pool, seconds, *, compare=False, readings=None, trace=None,
                 recording.result()
             player.stdin.write(patterns[phase][block % 10])
         require(pending.done(), "Missing telemetry")
+        if windows is not None and index and index % 2 == 0:
+            # Second half of each four-second phase, after queued audio.
+            windows.append((start, time.monotonic()))
         previous = pending.result()
         samples.append(previous)
         if recording:
@@ -273,6 +293,7 @@ def run(seconds, *, compare=False, levels=False, trace_mode=False):
     check_route(False)
     readings = [] if levels else None
     trace = [] if trace_mode else None
+    windows = [] if trace_mode else None
     stop = Event()
     if levels:
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
@@ -283,7 +304,7 @@ def run(seconds, *, compare=False, levels=False, trace_mode=False):
             command, stdin=subprocess.PIPE) as player:
         try:
             samples = playback(player, pool, seconds, compare=compare, readings=readings,
-                               trace=trace, stop=stop)
+                               trace=trace, stop=stop, windows=windows)
             player.stdin.close()
             require(player.wait(timeout=3) == 0, "Playback failed")
         finally:
@@ -304,7 +325,7 @@ def run(seconds, *, compare=False, levels=False, trace_mode=False):
     if levels:
         report_levels(readings, samples)
     if trace_mode:
-        report_trace(trace)
+        report_trace(trace, windows)
     for side in "LR":
         print(side, "raw ranges")
         for i, name in enumerate(METRICS, 1):

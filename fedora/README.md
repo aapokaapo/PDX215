@@ -150,6 +150,9 @@ the [reader](speaker_status.py) at `/usr/local/bin/pdx-speaker-status`.
 Only `running` and `fault` include `channels.L` and `channels.R`.
 Each includes `calibrated`, `events` and `raw`. The latter contains
 uncalibrated firmware readings. Do not label them as watts or degrees.
+The voltage monitor flag is available at `channels.L.raw.BDLOG_VMON_LOW_FLAG`
+and the corresponding R path. It can stay set during silence and playback.
+It is a diagnostic observation and does not trigger a fault by itself.
 The command exits with status 1 for `fault` and `unavailable`. It can
 also report `running` during digital silence.
 
@@ -233,11 +236,16 @@ The normal playback checks continue. An unreadable field, protection
 event, stalled heartbeat or overdue trace aborts the test.
 
 The summary gives elapsed time, sample gaps, raw ranges and nonzero
-counts. The reads are sequential, so they cannot resolve every transient.
-One XQ-BC52 returned 204 pairs with a median gap of 100.5 ms. The two
-excursion peaks responded in order. The temperature fields stayed
-constant and every power read returned zero. These observations cannot
-establish a safe gain increase.
+counts. For each phase it also counts nonzero voltage monitor flags
+per channel during the second half of the host feed. The test excludes
+boundary reads and requires at least five pairs per window. Playback
+buffering and sequential reads limit timing precision.
+
+On one XQ-BC52, both channels reported `BDLOG_VMON_LOW_FLAG=1` in all
+204 pairs, even as the excursion peaks rose in order. The temperature
+fields stayed constant and every power read returned zero. The flag
+could retain an earlier condition. The measurements do not establish
+coil temperature, electrical power or a safe gain increase.
 
 ### Optional acoustic check
 

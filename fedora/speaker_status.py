@@ -13,6 +13,8 @@ READY = Path("/run/pdx-speakers/ready")
 FAULTS = ("CSPL_STATE", "CSPL_ERRORNO", "BDLOG_OVER_TEMP_COUNT",
           "BDLOG_OVER_EXC_COUNT", "BDLOG_ABNORMAL_MUTE")
 METRICS = ("CSPL_TEMPERATURE", "BDLOG_MAX_TEMP", "BDLOG_MAX_EXC", "SPK_OUTPUT_POWER")
+# Observed during silence and playback. Keep separate from protection faults.
+VMON_FLAG = "BDLOG_VMON_LOW_FLAG"
 
 
 def require(ok, message):
@@ -108,7 +110,7 @@ def snapshot():
             calibrated = word(prefix + "CAL_SET_STATUS") == 2
             fault |= not calibrated or any(flags.values())
             channels[side] = {"calibrated": calibrated, "events": flags,
-                              "raw": {name: word(prefix + name) for name in METRICS}}
+                              "raw": {name: word(prefix + name) for name in (*METRICS, VMON_FLAG)}}
         # A cached value or a read spanning power-down must not look live.
         require(all(heartbeat(word, s) != first[s] for s in "LR"), "DSP heartbeat stalled")
     require(runtime_states() == states and READY.is_file() and READY.stat().st_size == 0,

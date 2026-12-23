@@ -52,6 +52,27 @@ class TestSpeakerPlayback(unittest.TestCase):
         self.assertIn("R SPK_OUTPUT_POWER raw 5 5 nonzero 2", result.getvalue())
         self.assertIn("L DIAG_Z_LOW_DIFF raw 0 0 nonzero 0", result.getvalue())
 
+    def test_trace_feedback_windows(self):
+        windows = [(2 + i * 4, 4 + i * 4) for i in range(len(probe.PHASES))]
+        def pair(low):
+            return {side: (1, *(int(field == "BDLOG_VMON_LOW_FLAG" and side in low)
+                                for field in probe.TRACE_FIELDS)) for side in "LR"}
+        trace = []
+        for (start, end), low in zip(windows, ("LR", "R", "L", "", "LR"), strict=True):
+            trace.append((start + .05, pair("LR")))
+            trace.extend((start + i / 10, pair(low)) for i in range(2, 20))
+            trace.append((end, pair("LR")))
+        with redirect_stdout(StringIO()) as result:
+            probe.report_trace(trace, windows)
+        lines = result.getvalue().splitlines()
+        self.assertEqual(lines.count("quiet L 18/18"), 2)
+        for line in ("left L 0/18", "left R 18/18", "right R 0/18", "stereo L 0/18"):
+            self.assertIn(line, lines)
+        with redirect_stdout(StringIO()), self.assertRaisesRegex(RuntimeError, "coverage"):
+            probe.report_trace(trace[:-16], windows)
+        with redirect_stdout(StringIO()), self.assertRaisesRegex(RuntimeError, "timing"):
+            probe.report_trace(trace, windows[:-1])
+
     @patch.object(probe, "dsp_words")
     def test_trace_fails_closed(self, words):
         trace = []
@@ -297,12 +318,14 @@ class TestSpeakerStatus(unittest.TestCase):
         states.return_value = ["active", "active"]
         values = {s + " DSP1 Protection cd CAL_SET_STATUS": 2 for s in "LR"}
         values["R DSP1 Protection cd BDLOG_MAX_EXC"] = 1234
+        values["L DSP1 Protection cd BDLOG_VMON_LOW_FLAG"] = 1
         word.return_value.__enter__.return_value.side_effect = lambda name: values.get(name, 0)
         with self.assertRaisesRegex(RuntimeError, "heartbeat"):
             status.snapshot()
         with patch.object(status, "heartbeat", side_effect=[1, 2, 3, 4] * 4):
             result = status.snapshot()
             self.assertEqual(result["state"], "running")
+            self.assertEqual(result["channels"]["L"]["raw"]["BDLOG_VMON_LOW_FLAG"], 1)
             self.assertEqual(result["channels"]["R"]["raw"]["BDLOG_MAX_EXC"], 1234)
             values["L DSP1 Protection cd BDLOG_OVER_TEMP_COUNT"] = 1
             self.assertEqual(status.snapshot()["state"], "fault")
