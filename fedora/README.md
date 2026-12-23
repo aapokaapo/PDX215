@@ -153,6 +153,16 @@ uncalibrated firmware readings. Do not label them as watts or degrees.
 The command exits with status 1 for `fault` and `unavailable`. It can
 also report `running` during digital silence.
 
+On provisioned phones, open **Sensors** and scroll past the temperature
+readings to see **Speakers**. The card follows **Power sensors** in
+Settings. It shows each amplifier's calibration or fault state and the
+raw peak excursion counter (`BDLOG_MAX_EXC`). The peak can persist in
+silence. Idle or incomplete snapshots clear both numbers. The dashboard
+checks the card in a background worker while it is visible and skips
+ALSA reads when both amplifiers are suspended. It never uses the
+microphones. The reader opens one read-only ALSA control handle per
+active snapshot and checks both heartbeats before returning data.
+
 ### Monitored playback test
 
 On a provisioned phone with the speaker route selected, wait for both

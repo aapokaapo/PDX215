@@ -390,7 +390,7 @@ with TemporaryDirectory() as tmp:
     tap(100,280)
     assert g['page']==5
     choose('power')
-    with patch.dict(g,ensure_ssc_stream=Mock()):
+    with patch.dict(g,ensure_ssc_stream=Mock(),speaker_ready=Mock(is_file=lambda:False)):
         g['read_slow_sensors']()
         g['ensure_ssc_stream'].assert_not_called()
         assert set(g['sensor_results'].pop())==set(g['power_cards'])
@@ -582,6 +582,65 @@ with patch.dict(os.environ,LISTEN_PID=str(os.getpid()),LISTEN_FDNAMES='care:brig
     with patch.dict(os.environ,LISTEN_FDNAMES='brightness'):
         assert g['service_fd']('brightness')==3 and g['service_fd']('care') is None
 print('Brightness slider, key changes, bounds, unavailable device and fd naming OK')
+
+# Use a simulated pair. An idle, unprovisioned or hidden card must not
+# launch a reader. A fault snapshot intentionally returns exit code 1.
+def channel(peak):
+    flags = dict.fromkeys(('CSPL_STATE','CSPL_ERRORNO','BDLOG_OVER_TEMP_COUNT',
+                           'BDLOG_OVER_EXC_COUNT','BDLOG_ABNORMAL_MUTE'),0)
+    return dict(calibrated=True,events=flags,raw={'BDLOG_MAX_EXC':peak})
+
+data = dict(state='running',channels=dict(L=channel(20166),R=channel(32830)))
+active = g['decode_speakers'](data,0)
+assert active==('Käynnissä',[('Kalibroitu',20166),('Kalibroitu',32830)])
+data['state']='fault'
+data['channels']['R']['events']['CSPL_ERRORNO']=1
+fault = g['decode_speakers'](data,1)
+assert fault[0]==fault[1][1][0]=='Suojausvirhe'
+assert g['decode_speakers'](data,0)==('Ei tietoja',())
+data['channels']['L']['calibrated']=False
+assert g['decode_speakers'](data,1)[1][0][0]=='Ei kalibroitu'
+data['channels']['R']['raw']['BDLOG_MAX_EXC']=-1
+assert g['decode_speakers'](data,1)==('Ei tietoja',())
+with patch.object(Path,'glob',return_value=('left','right')), patch.object(subprocess,'run') as cmd:
+    with patch.dict(g,read=lambda _: 'suspended'):
+        assert g['speaker_readings']()==('Lepotila',())
+        cmd.assert_not_called()
+    with patch.dict(g,read=lambda _: 'active'):
+        for raw in (b'{',b'{}',b'{"state":"running","channels":{}}'):
+            cmd.return_value=Mock(returncode=0,stdout=raw)
+            assert g['speaker_readings']()==('Ei tietoja',())
+        cmd.side_effect=subprocess.TimeoutExpired('status',2)
+        assert g['speaker_readings']()==('Ei tietoja',())
+
+with patch.dict(g,page=4,visible_groups={'power'},sensor_values={},offset=0,
+                sensor_readings=lambda **_: {'Akun teho':(None,'W','')},
+                speaker_ready=Mock(is_file=lambda:True),speaker_readings=Mock(return_value=active)), \
+        patch.object(g['os'],'access',return_value=True):
+    g['read_slow_sensors'](False)
+    g['speaker_readings'].assert_not_called()
+    g['update_sensors'](g['sensor_results'].pop())
+    assert g['speakers'] in g['rows']()
+    g['read_slow_sensors'](True)
+    g['speaker_readings'].assert_called_once()
+    g['update_sensors'](g['sensor_results'].pop())
+    assert g['sensor_values']['Kaiuttimet'][2]==active[1]
+    with patch.dict(g,language='en'):
+        for angle in (0,90,180,270):
+            g['orient'](angle)
+            for state,channels in (active,fault,('Lepotila',()),('Ei tietoja',())):
+                g['update_sensors']({'Kaiuttimet':(state,'dsp',channels)})
+                for code in g['languages']:
+                    g['language']=code
+                    g['render']()
+    g['speaker_readings'].assert_called_once()
+    g['visible_groups']={'temperature'}
+    g['read_slow_sensors'](True)
+    g['speaker_readings'].assert_called_once()
+    assert g['speakers'] not in g['rows']()
+    g['update_sensors'](g['sensor_results'].pop())
+    assert 'Kaiuttimet' not in g['sensor_values']
+print('Speaker visibility, idle, stale readings, channel faults and layouts OK')
 
 # Animations and scroll must never synchronously query sensors or storage.
 with patch.dict(g,read=Mock(side_effect=AssertionError('blocking read during render'))), \

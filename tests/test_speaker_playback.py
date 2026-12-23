@@ -39,34 +39,60 @@ class TestSpeakerPlayback(unittest.TestCase):
             self.assertEqual(channel[-1], 0)
             self.assertEqual(channel[480:960], channel[480+period:960+period])
 
-    def test_word(self):
-        for raw, expected in (("0x00,0x05,0x00,0x16", 327702), ("0x00", None),
-                              ("0xff,0xff,0xff,0xff", None), ("", None)):
-            with self.subTest(raw=raw), patch.object(status, "control", return_value=raw):
-                if expected is None:
-                    with self.assertRaises(RuntimeError):
-                        probe.word("field")
-                else:
-                    self.assertEqual(probe.word("field"), expected)
+    @patch.object(status, "alsa_api")
+    def test_words(self, get_lib):
+        lib = get_lib.return_value
+        lib.snd_ctl_open.return_value = 0
+        lib.snd_ctl_elem_info_sizeof.return_value = 272
+        lib.snd_ctl_elem_value_sizeof.return_value = 1224
+        lib.snd_ctl_elem_info.return_value = 0
+        lib.snd_ctl_elem_info_get_type.return_value = 4
+        lib.snd_ctl_elem_info_get_count.return_value = 4
+        lib.snd_ctl_elem_info_is_readable.return_value = 1
+        lib.snd_ctl_elem_info_is_volatile.return_value = 1
+        lib.snd_ctl_elem_read.return_value = 0
+        lib.snd_ctl_elem_value_get_byte.side_effect = lambda value, i: (0, 5, 0, 22)[i]
+        with status.dsp_words() as read:
+            self.assertEqual(read("field"), 327702)
+            self.assertEqual(read("second"), 327702)
+        lib.snd_ctl_open.assert_called_once()
+        self.assertEqual(lib.snd_ctl_open.call_args.args[1:], (b"hw:XperiaPDX215", 4))
+        lib.snd_ctl_close.assert_called_once()
+        for name, value in (("info", -1), ("info_get_type", 3), ("info_get_count", 3),
+                            ("info_is_readable", 0), ("info_is_volatile", 0), ("read", -1)):
+            with self.subTest(name=name), patch.object(lib, "snd_ctl_elem_" + name, return_value=value):
+                lib.snd_ctl_close.reset_mock()
+                with self.assertRaises(RuntimeError), status.dsp_words() as read:
+                    read("field")
+                lib.snd_ctl_close.assert_called_once()
+        lib.snd_ctl_elem_value_get_byte.side_effect = lambda data, i: 255
+        with self.assertRaisesRegex(RuntimeError, "Invalid word"), status.dsp_words() as read:
+            read("field")
+        lib.snd_ctl_open.return_value = -1
+        lib.snd_ctl_close.reset_mock()
+        with self.assertRaises(RuntimeError), status.dsp_words():
+            self.fail("Opened after failure")
+        lib.snd_ctl_close.assert_not_called()
 
+    @patch.object(probe, "dsp_words")
     @patch.object(probe, "check_route")
-    def test_guards(self, route):
+    def test_guards(self, route, words):
         def normal(key):
             if key.endswith("CAL_SET_STATUS"):
                 return 2
             return int(key.endswith("HALO_HEARTBEAT"))
 
-        with patch.object(probe, "word", side_effect=normal):
-            previous = probe.sample(None)
-            with self.assertRaisesRegex(RuntimeError, "heartbeat"):
-                probe.sample(previous)
+        reader = words.return_value.__enter__.return_value
+        reader.side_effect = normal
+        previous = probe.sample(None)
+        with self.assertRaisesRegex(RuntimeError, "heartbeat"):
+            probe.sample(previous)
         for side in "LR":
             for fault in (*probe.FAULTS, "CAL_SET_STATUS"):
                 key = side + " DSP1 Protection cd " + fault
-                with self.subTest(key=key), patch.object(
-                        probe, "word", side_effect=lambda k, fault_key=key: 1 if k == fault_key else normal(k)):
-                    with self.assertRaises(RuntimeError):
-                        probe.sample(None)
+                reader.side_effect = lambda k, field=key: 1 if k == field else normal(k)
+                with self.subTest(key=key), self.assertRaises(RuntimeError):
+                    probe.sample(None)
 
     def test_no_sound_before_validation(self):
         player = Player()
@@ -203,7 +229,7 @@ class TestSpeakerPlayback(unittest.TestCase):
 
 @patch.object(status, "READY")
 @patch.object(status, "runtime_states")
-@patch.object(status, "word")
+@patch.object(status, "dsp_words")
 class TestSpeakerStatus(unittest.TestCase):
     def test_no_idle_access(self, word, states, ready):
         ready.is_file.return_value = False
@@ -223,7 +249,7 @@ class TestSpeakerStatus(unittest.TestCase):
         states.return_value = ["active", "active"]
         values = {s + " DSP1 Protection cd CAL_SET_STATUS": 2 for s in "LR"}
         values["R DSP1 Protection cd BDLOG_MAX_EXC"] = 1234
-        word.side_effect = lambda name: values.get(name, 0)
+        word.return_value.__enter__.return_value.side_effect = lambda name: values.get(name, 0)
         with self.assertRaisesRegex(RuntimeError, "heartbeat"):
             status.snapshot()
         with patch.object(status, "heartbeat", side_effect=[1, 2, 3, 4] * 4):

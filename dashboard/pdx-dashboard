@@ -1007,7 +1007,8 @@ def poll_sensors(now):
             sensor_series.clear()
             sensor_values.clear()
         sensor_due = now+1
-        sensor_worker = threading.Thread(target=read_slow_sensors,daemon=True)
+        show_speakers = any(row==speakers for _,_,row in layout(offset))
+        sensor_worker = threading.Thread(target=read_slow_sensors,args=(show_speakers,),daemon=True)
         sensor_worker.start()
     if 'motion' not in visible_groups or now<motion_due:
         return False
@@ -1016,14 +1017,61 @@ def poll_sensors(now):
     return True
 
 
-def read_slow_sensors():
+speaker_reader = '/usr/local/bin/pdx-speaker-status'
+speaker_ready = Path('/run/pdx-speakers/ready')
+
+
+def decode_speakers(data,code):
+    state = data['state']
+    if state=='suspended' and code==0:
+        return 'Lepotila',()
+    if (state,code) not in (('running',0),('fault',1)):
+        return 'Ei tietoja',()
+    channels = []
+    for side in 'LR':
+        channel = data['channels'][side]
+        peak = channel['raw']['BDLOG_MAX_EXC']
+        calibrated = channel['calibrated']
+        events = channel['events']
+        if (type(peak) is not int or not 0<=peak<=0xffffff or type(calibrated) is not bool
+                or not isinstance(events,dict)
+                or not {'CSPL_STATE','CSPL_ERRORNO','BDLOG_OVER_TEMP_COUNT',
+                        'BDLOG_OVER_EXC_COUNT','BDLOG_ABNORMAL_MUTE'}<=events.keys()
+                or any(type(v) is not int or v<0 for v in events.values())):
+            return 'Ei tietoja',()
+        status = 'Suojausvirhe' if any(events.values()) else 'Kalibroitu' if calibrated else 'Ei kalibroitu'
+        channels.append((status,peak))
+    fault = state=='fault' or any(status!='Kalibroitu' for status,_ in channels)
+    return ('Suojausvirhe' if fault else 'Käynnissä'),channels
+
+
+def speaker_readings():
+    # Keep the sleeping path free of child processes and ALSA reads.
+    chips = Path('/sys/bus/i2c/drivers/cs35l41').glob('*-004[01]/power/runtime_status')
+    if [read(p) for p in chips]==['suspended','suspended']:
+        return 'Lepotila',()
+    try:
+        result = subprocess.run([speaker_reader],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                                timeout=2,check=False)
+        return decode_speakers(json.loads(result.stdout),result.returncode)
+    except (OSError,subprocess.TimeoutExpired,ValueError,TypeError,KeyError):
+        return 'Ei tietoja',()
+
+
+def read_slow_sensors(show_speakers=False):
     groups = visible_groups
     if 'motion' in groups:
         ensure_ssc_stream()
-    sensor_results.append(sensor_readings(groups=groups))
+    values = sensor_readings(groups=groups)
+    if 'power' in groups and speaker_ready.is_file() and os.access(speaker_reader,os.X_OK):
+        status,channels = speaker_readings() if show_speakers else ('Odotetaan mittausta',())
+        values['Kaiuttimet'] = (status,'dsp',channels)
+    sensor_results.append(values)
 
 
 def update_sensors(values):
+    if 'Akun teho' in values and 'Kaiuttimet' not in values:
+        sensor_values.pop('Kaiuttimet',None)
     sensor_values.update(values)
     for name,(value,unit,detail) in values.items():
         if name in vectors:
@@ -1037,6 +1085,7 @@ vectors = ('Kiihtyvyys','Gyroskooppi','Magneettikenttä')
 indicators = ('Kompassi','Lähitunnistin','Valaistus')
 power_cards = ('Akun teho','USB-tulo')
 temperatures = ('Lämpötilat',)
+speakers = ('Kaiuttimet',)
 
 
 def trace(x,y,width,series,ink,minimum):
@@ -1131,6 +1180,32 @@ def sensor_card(x,y,name):
         trace(x+205,y+56,164,sensor_series[name],mint,3)
 
 
+def speaker_card(y):
+    state,_,channels = sensor_values['Kaiuttimet']
+    x,w = (20,508) if portrait else (36,1207)
+    ink = {'Suojausvirhe':gold,'Käynnissä':mint}.get(state,muted)
+    box(x,y,w,180 if portrait else 112)
+    icon('speaker',x+17,y+18,31,ink)
+    label(x+59,y+42,'Kaiuttimet',23,white,True,208)
+    if portrait:
+        label(x+274,y+41,state,18,ink,True,219)
+        box(x+18,y+59,w-36,1,'304559',0)
+    else:
+        label(x+20,y+81,state,19,ink,True,278)
+    for i,side in enumerate(('Vasen','Oikea')):
+        xx = x+20+242*i if portrait else x+325+430*i
+        yy = y+90 if portrait else y+42
+        status,peak = channels[i] if channels else ('CS35L41',None)
+        color = (mint if status=='Kalibroitu' else gold) if channels else muted
+        label(xx,yy,side,21,white,True,210 if portrait else 163)
+        if not portrait:
+            box(xx-19,y+18,1,76,'304559',0)
+        label(xx if portrait else xx+172,yy+33 if portrait else yy,status,18,color,True,211)
+        label(xx,yy+(68 if portrait else 39),'Huippu (raaka)',17,muted,False,132 if portrait else 238)
+        label(xx+(135 if portrait else 258),yy+(68 if portrait else 39),
+              '–' if peak is None else str(peak),19,blue if channels else muted,True,95)
+
+
 def temperature_card(y):
     box(36,y,1207,218)
     label(54,y+35,'Lämpötilat',24,white,True)
@@ -1215,6 +1290,8 @@ def view_rows(view):
             groups.append(power_cards)
         if 'temperature' in visible_groups:
             groups.append(temperatures)
+        if 'power' in visible_groups and 'Kaiuttimet' in sensor_values:
+            groups.append(speakers)
         if 'motion' in visible_groups:
             groups.extend((vectors,indicators))
         if portrait:
@@ -1244,6 +1321,8 @@ def row_height(page,row):
         if page==4:
             if row==temperatures:
                 return 386
+            if row==speakers:
+                return 192
             return 108 if row[0] in power_cards else 295 if row[0] in vectors else 158
         if page==1:
             return 213+31*max(1,len(row[2]))
@@ -1304,6 +1383,11 @@ def icon(name, x, y, size=28, ink=white):
         line((1,15),(3,19),(6,16))
         line((29,13),(29,22),(26,25))
         line((26,16),(29,13),(31,17))
+    elif name == 'speaker':
+        line((3,11),(9,11),(16,5),(16,27),(9,21),(3,21),(3,11))
+        for r in (7,12):
+            c.arc(17,16,r,-.8,.8)
+            c.stroke()
     elif name == 'restart':
         c.arc(16,16,11,0,math.tau-.55)
         c.stroke()
@@ -2246,6 +2330,9 @@ def draw_list(page,scroll):
             continue
         if page==2:
             pod_row(y,h,row)
+            continue
+        if page==4 and row==speakers:
+            speaker_card(y)
             continue
         if portrait:
             portrait_row(page,y,h,row)

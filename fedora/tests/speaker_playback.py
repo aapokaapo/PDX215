@@ -15,7 +15,7 @@ import time
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from fedora.speaker_status import CARD, FAULTS, METRICS, READY, control, require, runtime_states, word
+from fedora.speaker_status import CARD, FAULTS, METRICS, READY, dsp_words, require, runtime_states
 
 RATE = 48000
 SILENCE = bytes(RATE * 4 // 10)
@@ -23,6 +23,15 @@ SILENCE = bytes(RATE * 4 // 10)
 # samples from the preceding phase. Report the second read, two seconds in.
 PHASES = ("quiet", "left", "right", "stereo", "quiet")
 LEVEL_PHASES = ("quiet", "left-low", "left", "right-low", "right", "quiet")
+
+
+def control(name):
+    key = "iface=CARD," if name == "Headphone Jack" else ""
+    text = subprocess.check_output(
+        ["/usr/bin/amixer", "-c", CARD, "cget", key + "name=" + name], text=True, timeout=1)
+    values = re.findall(r"^\s*: values=(\S+)$", text, re.M)
+    require(len(values) == 1, f"Unreadable control {name}")
+    return values[0]
 
 
 def expect(name, value):
@@ -48,14 +57,15 @@ def check_route(active):
 def sample(previous):
     check_route(True)
     rows = {}
-    for side in "LR":
-        prefix = side + " DSP1 Protection cd "
-        beat = word(side + " DSP1 Protection 400a4 HALO_HEARTBEAT")
-        require(not previous or previous[side][0] != beat, side + " heartbeat stalled")
-        require(word(prefix + "CAL_SET_STATUS") == 2, side + " calibration inactive")
-        for field in FAULTS:
-            require(word(prefix + field) == 0, side + " " + field)
-        rows[side] = (beat, *(word(prefix + f) for f in METRICS))
+    with dsp_words() as word:
+        for side in "LR":
+            prefix = side + " DSP1 Protection cd "
+            beat = word(side + " DSP1 Protection 400a4 HALO_HEARTBEAT")
+            require(not previous or previous[side][0] != beat, side + " heartbeat stalled")
+            require(word(prefix + "CAL_SET_STATUS") == 2, side + " calibration inactive")
+            for field in FAULTS:
+                require(word(prefix + field) == 0, side + " " + field)
+            rows[side] = (beat, *(word(prefix + f) for f in METRICS))
     return rows
 
 
