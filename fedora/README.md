@@ -166,6 +166,41 @@ ALSA reads when both amplifiers are suspended. It never uses the
 microphones. The reader opens one read-only ALSA control handle per
 active snapshot and checks both heartbeats before returning data.
 
+### Separating DSP startup from speaker output
+
+These optional checks need a provisioned phone with the internal speaker
+route selected, no headphones connected and both amplifiers suspended.
+Run them individually from the project root. Stop on any error and check
+the kernel log. Each successful test verifies that both amplifiers return
+to suspend. None uses the microphones or writes mixer settings.
+
+```sh
+timeout -k 2 22 python3 -B fedora/tests/speaker_playback.py --prepare
+```
+
+This opens the hardware playback PCM, configures 48 kHz stereo and
+leaves it in ALSA's PREPARED state. It submits no frames. Both protection
+DSPs run with digital mute. The first flag timestamps are relative to
+the return of `snd_pcm_set_params`. The table gives paired read completion
+times, raw voltage flags, temperature words and heartbeats.
+
+To observe the transition to RUNNING, select a 500 or 2000 ms preparation
+sampling window. After checking the muted route the test starts **speaker
+output** with two seconds of all-zero input on the same PCM. The DSP can
+still generate its own signals. The log includes the extra time spent
+checking the route. RUNNING times start after the first buffer write.
+
+```sh
+timeout -k 2 22 python3 -B fedora/tests/speaker_playback.py --silence 500
+timeout -k 2 22 python3 -B fedora/tests/speaker_playback.py --silence 2000
+```
+
+On one XQ-BC52 both low-voltage flags were already set in PREPARED.
+The left temperature word rose during preparation and settled at
+different values depending on the preparation interval. The right
+word stayed constant. Neither flag timing nor temperature drift
+establishes a physical temperature or a safe gain setting.
+
 ### Monitored playback test
 
 On a provisioned phone with the speaker route selected, wait for both

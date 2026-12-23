@@ -27,6 +27,128 @@ class Immediate:
 
 
 class TestSpeakerPlayback(unittest.TestCase):
+    @patch.object(probe, "check_route")
+    @patch.object(probe, "read_pair")
+    @patch.object(probe.time, "sleep")
+    @patch.object(probe.time, "monotonic")
+    @patch.object(probe.ct, "CDLL")
+    def test_running_phase(self, load, clock, sleep, pair, route):
+        pcm = load.return_value
+        pcm.snd_pcm_state.return_value = 3
+        refill = pcm.refill
+        previous = {"L": (7,), "R": (6,)}
+        clock.side_effect = [i / 10 + offset for i in range(6)
+                             for offset in ((0, .01, .02) if i else (.01, .02))]
+        trace = probe.sample_phase(pcm, None, None, 0, previous, refill, duration_ms=500)
+        self.assertEqual(len(trace), 6)
+        self.assertEqual(refill.call_count, 5)
+        self.assertEqual(pair.call_args_list[0].args[1], previous)
+        route.assert_called_once_with(True)
+        clock.side_effect = [.15]
+        with self.assertRaisesRegex(RuntimeError, "Late"):
+            probe.sample_phase(pcm, None, None, 0, previous, refill)
+        pcm.snd_pcm_state.return_value = 4
+        with self.assertRaisesRegex(RuntimeError, "left RUNNING"):
+            probe.sample_phase(pcm, None, None, 0, previous, refill)
+
+    @patch.object(probe.ct, "CDLL")
+    def test_silence_only(self, load):
+        pcm = load.return_value
+        def params(handle, size, period):
+            size._obj.value = 24000
+            period._obj.value = 6000
+            return 0
+        pcm.snd_pcm_get_params.side_effect = params
+        pcm.snd_pcm_writei.side_effect = lambda handle, data, frames: frames
+        pcm.snd_pcm_avail_update.side_effect = [0, 6000, -32, 24001, 6000]
+        refill = probe.silence_writer(pcm, None)
+        refill()
+        refill()
+        self.assertEqual([c.args[2] for c in pcm.snd_pcm_writei.call_args_list], [24000, 6000])
+        for call in pcm.snd_pcm_writei.call_args_list:
+            self.assertEqual(call.args[1], bytes(96000))
+        for _ in range(2):
+            with self.assertRaisesRegex(RuntimeError, "availability"):
+                refill()
+        pcm.snd_pcm_writei.side_effect = None
+        pcm.snd_pcm_writei.return_value = 5999
+        with self.assertRaisesRegex(RuntimeError, "Incomplete"):
+            refill()
+
+    @patch.object(probe, "check_idle")
+    @patch.object(probe, "dsp_words")
+    @patch.object(probe, "silence_writer")
+    @patch.object(probe, "sample_phase")
+    @patch.object(probe.ct, "CDLL")
+    def test_silence_requires_prepare_and_drops_on_error(self, load, phase, writer, words, idle):
+        pcm = load.return_value
+        pcm.snd_pcm_open.return_value = pcm.snd_pcm_set_params.return_value = 0
+        pcm.snd_pcm_state.return_value = 2
+        phase.side_effect = [RuntimeError("prepare guard"), [(2, {"L": (7,), "R": (6,)})],
+                             RuntimeError("running guard")]
+        with self.assertRaisesRegex(RuntimeError, "prepare guard"):
+            probe.probe_startup(silence_ms=500)
+        self.assertEqual(phase.call_args.kwargs["duration_ms"], 500)
+        writer.assert_not_called()
+        pcm.snd_pcm_drop.assert_not_called()
+        with self.assertRaisesRegex(RuntimeError, "running guard"):
+            probe.probe_startup(silence_ms=2000)
+        self.assertEqual(phase.call_args.args[4], {"L": (7,), "R": (6,)})
+        pcm.snd_pcm_drop.assert_called_once()
+        self.assertEqual(pcm.snd_pcm_close.call_count, 2)
+
+    @patch.object(probe, "runtime_states", return_value=["suspended"] * 2)
+    @patch.object(probe.Path, "read_bytes", return_value=b"sony,pdx215-generic\0")
+    @patch.object(probe, "check_route")
+    @patch.object(probe, "dsp_words")
+    @patch.object(probe.ct, "CDLL")
+    def test_prepare_without_start(self, load, words, route, board, states):
+        pcm = load.return_value
+        pcm.snd_pcm_open.return_value = pcm.snd_pcm_set_params.return_value = 0
+        pcm.snd_pcm_close.return_value = 0
+        pcm.snd_pcm_state.return_value = 2
+        beats = iter(i // 2 for i in range(42))
+        def read(name):
+            if name.endswith("HALO_HEARTBEAT"):
+                return next(beats)
+            if name.endswith("CAL_SET_STATUS"):
+                return 2
+            return int(name.endswith(probe.VMON_FLAG))
+        words.return_value.__enter__.return_value.side_effect = read
+        with patch.object(probe.time, "sleep"), redirect_stdout(StringIO()) as out:
+            probe.probe_startup()
+        self.assertIn("21 DSP pairs", out.getvalue())
+        self.assertIn("R BDLOG_VMON_LOW_FLAG raw 1 1 nonzero 21", out.getvalue())
+        self.assertEqual([c.args for c in route.call_args_list], [(False,)] * 3)
+        self.assertEqual(pcm.snd_pcm_open.call_args.args[1:], (b"hw:XperiaPDX215,0", 0, 1))
+        self.assertEqual(pcm.snd_pcm_set_params.call_args.args[1:], (2, 3, 2, 48000, 0, 500000))
+        self.assertEqual({c[0] for c in pcm.method_calls},
+                         {"snd_pcm_open", "snd_pcm_set_params", "snd_pcm_state", "snd_pcm_close"})
+        pcm.snd_pcm_close.assert_called_once()
+
+    @patch.object(probe, "check_idle")
+    @patch.object(probe, "dsp_words")
+    @patch.object(probe.ct, "CDLL")
+    def test_prepare_aborts_and_closes(self, load, words, idle):
+        pcm = load.return_value
+        pcm.snd_pcm_open.return_value = -16
+        with self.assertRaisesRegex(RuntimeError, "open failed"):
+            probe.probe_startup()
+        pcm.snd_pcm_close.assert_not_called()
+        pcm.snd_pcm_open.return_value = 0
+        pcm.snd_pcm_set_params.return_value = -22
+        with self.assertRaisesRegex(RuntimeError, "preparation failed"):
+            probe.probe_startup()
+        pcm.snd_pcm_set_params.return_value = 0
+        pcm.snd_pcm_state.return_value = 3
+        with self.assertRaisesRegex(RuntimeError, "left PREPARED"):
+            probe.probe_startup()
+        pcm.snd_pcm_state.return_value = 2
+        words.return_value.__enter__.return_value.side_effect = RuntimeError("unreadable")
+        with self.assertRaisesRegex(RuntimeError, "unreadable"):
+            probe.probe_startup()
+        self.assertEqual(pcm.snd_pcm_close.call_count, 3)
+
     @patch.object(probe, "dsp_words")
     def test_trace_fields(self, words):
         stop = probe.Event()
