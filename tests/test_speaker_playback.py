@@ -27,6 +27,54 @@ class Immediate:
 
 
 class TestSpeakerPlayback(unittest.TestCase):
+    @patch.object(probe, "dsp_words")
+    def test_trace_fields(self, words):
+        stop = probe.Event()
+        ticks = iter((1, 1, 2, 2))
+        def read(name):
+            if name.endswith("HALO_HEARTBEAT"):
+                return next(ticks)
+            if name.endswith("CAL_SET_STATUS"):
+                return 2
+            if name.endswith("SPK_OUTPUT_POWER"):
+                return 5
+            return 0
+        words.return_value.__enter__.return_value.side_effect = read
+        trace = []
+        with patch.object(stop, "wait", side_effect=lambda delay: stop.set() if len(trace)==2 else None), \
+                patch.object(probe.time, "monotonic", side_effect=[0, .01, .1, .11]):
+            probe.trace_dsp(stop, trace)
+        words.assert_called_once()
+        self.assertEqual(len(trace), 2)
+        with redirect_stdout(StringIO()) as result:
+            probe.report_trace(trace)
+        self.assertIn("median gap 100.0 ms", result.getvalue())
+        self.assertIn("R SPK_OUTPUT_POWER raw 5 5 nonzero 2", result.getvalue())
+        self.assertIn("L DIAG_Z_LOW_DIFF raw 0 0 nonzero 0", result.getvalue())
+
+    @patch.object(probe, "dsp_words")
+    def test_trace_fails_closed(self, words):
+        trace = []
+        word = words.return_value.__enter__.return_value
+        word.side_effect = lambda name: 2 if name.endswith("CAL_SET_STATUS") else int(
+            name.startswith("R ") and name.endswith("BDLOG_OVER_TEMP_COUNT"))
+        with self.assertRaisesRegex(RuntimeError, "R BDLOG_OVER_TEMP_COUNT"):
+            probe.trace_dsp(probe.Event(), trace)
+        self.assertEqual(trace, [])
+        word.side_effect = lambda name: 2 if name.endswith("CAL_SET_STATUS") else 0
+        with patch.object(probe.time, "monotonic", side_effect=[1, 1.2]), \
+                self.assertRaisesRegex(RuntimeError, "Slow DSP trace"):
+            probe.trace_dsp(probe.Event(), trace)
+        self.assertFalse(trace)
+
+    def test_trace_failure_stops_stream_before_tones(self):
+        player = Player()
+        with patch.object(probe, "sample", return_value={"L": (1,), "R": (2,)}), \
+                patch.object(probe, "trace_dsp", side_effect=RuntimeError("read failed")), \
+                self.assertRaisesRegex(RuntimeError, "read failed"):
+            probe.playback(player, Immediate(), 20, compare=True, trace=[], stop=probe.Event())
+        self.assertEqual(player.stdin.getvalue(), probe.SILENCE * 30)
+
     def test_limit_and_channels(self):
         blocks = probe.tone()
         self.assertEqual(len(blocks), 10)

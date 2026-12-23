@@ -214,7 +214,30 @@ On the test handset, both peak values persisted through the final
 silence. They cannot indicate whether audio is currently playing.
 Temperature readings were constant within each run and the power
 field remained zero. Keep the gain cap in place. The test checks DSP
-responses. Acoustic output and coil temperature remain unverified.
+responses. Use the separate microphone check below for relative acoustic
+levels. Coil temperature remains unverified.
+
+### Sampling the protection DSPs more often
+
+After a clean comparison and a return to idle, the same test can take
+additional paired readings about every 100 ms.
+
+```sh
+timeout -k 2 42 python3 -B fedora/tests/speaker_playback.py --trace
+```
+
+This mode uses the same fixed input levels and does not open a microphone.
+It reads volatile controls, including the diagnostic fields and the
+firmware logger state. It never enables the logger or resets counters.
+The normal playback checks continue. An unreadable field, protection
+event, stalled heartbeat or overdue trace aborts the test.
+
+The summary gives elapsed time, sample gaps, raw ranges and nonzero
+counts. The reads are sequential, so they cannot resolve every transient.
+One XQ-BC52 returned 204 pairs with a median gap of 100.5 ms. The two
+excursion peaks responded in order. The temperature fields stayed
+constant and every power read returned zero. These observations cannot
+establish a safe gain increase.
 
 ### Optional acoustic check
 

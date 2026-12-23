@@ -11,6 +11,7 @@ from statistics import median
 import struct
 import subprocess
 import sys
+from threading import Event
 import time
 
 if not __package__:
@@ -23,6 +24,7 @@ SILENCE = bytes(RATE * 4 // 10)
 # samples from the preceding phase. Report the second read, two seconds in.
 PHASES = ("quiet", "left", "right", "stereo", "quiet")
 LEVEL_PHASES = ("quiet", "left-low", "left", "right-low", "right", "quiet")
+TRACE_FIELDS = METRICS + ("DIAG_F0_STATUS", "DIAG_F0", "DIAG_Z_LOW_DIFF", "RTLOG_STATE")
 
 
 def control(name):
@@ -54,19 +56,48 @@ def check_route(active):
     require(counts and not any(map(int, counts[1].split())), "Check speaker interrupt history")
 
 
+def read_pair(word, previous, fields):
+    rows = {}
+    for side in "LR":
+        prefix = side + " DSP1 Protection cd "
+        beat = word(side + " DSP1 Protection 400a4 HALO_HEARTBEAT")
+        require(not previous or previous[side][0] != beat, side + " heartbeat stalled")
+        require(word(prefix + "CAL_SET_STATUS") == 2, side + " calibration inactive")
+        for field in FAULTS:
+            require(word(prefix + field) == 0, side + " " + field)
+        rows[side] = (beat, *(word(prefix + f) for f in fields))
+    return rows
+
+
 def sample(previous):
     check_route(True)
-    rows = {}
     with dsp_words() as word:
-        for side in "LR":
-            prefix = side + " DSP1 Protection cd "
-            beat = word(side + " DSP1 Protection 400a4 HALO_HEARTBEAT")
-            require(not previous or previous[side][0] != beat, side + " heartbeat stalled")
-            require(word(prefix + "CAL_SET_STATUS") == 2, side + " calibration inactive")
-            for field in FAULTS:
-                require(word(prefix + field) == 0, side + " " + field)
-            rows[side] = (beat, *(word(prefix + f) for f in METRICS))
-    return rows
+        return read_pair(word, previous, METRICS)
+
+
+def trace_dsp(stop, trace):
+    # No RTLOG setup or writes. Time the pairs independently of aplay buffering.
+    previous = None
+    with dsp_words() as word:
+        while not stop.is_set():
+            start = time.monotonic()
+            previous = read_pair(word, previous, TRACE_FIELDS)
+            end = time.monotonic()
+            require(end - start < 0.1, "Slow DSP trace read")
+            trace.append((end, previous))
+            stop.wait(0.1 - (end - start))
+
+
+def report_trace(trace):
+    require(len(trace) >= 2, "Incomplete trace")
+    gaps = [b[0] - a[0] for a, b in zip(trace[:-1], trace[1:], strict=True)]
+    print(f"{len(trace)} DSP pairs over {trace[-1][0] - trace[0][0]:.2f} s,"
+          f" median gap {median(gaps)*1000:.1f} ms, max {max(gaps)*1000:.1f} ms")
+    for side in "LR":
+        for i, name in enumerate(TRACE_FIELDS, 1):
+            values = [pair[side][i] for _, pair in trace]
+            print(side, name, "raw", min(values), max(values),
+                  "nonzero", sum(v != 0 for v in values))
 
 
 def check_mics():
@@ -159,7 +190,7 @@ def stimulus(levels=False):
     return patterns
 
 
-def playback(player, pool, seconds, *, compare=False, readings=None):
+def playback(player, pool, seconds, *, compare=False, readings=None, trace=None, stop=None):
     levels = readings is not None
     require(not (levels and compare), "Conflicting test modes")
     patterns = stimulus(levels)
@@ -168,15 +199,27 @@ def playback(player, pool, seconds, *, compare=False, readings=None):
     require(len(phases) * 2 == seconds, "Invalid stimulus duration")
     previous = None
     samples = []
+    monitor = None
     # Feed only silence until both live DSPs pass. Keep writing in 100 ms
     # blocks during reads. A missed measurement deadline aborts playback.
     for _ in range(10):
         player.stdin.write(SILENCE)
     for index, phase in enumerate(["quiet", *phases]):
+        if index == 1 and trace is not None:
+            require(compare and stop is not None, "Trace requires comparison")
+            monitor = pool.submit(trace_dsp, stop, trace)
         pending = pool.submit(sample, previous)
         recording = pool.submit(capture_levels) if levels and index and index % 2 == 0 else None
         start = time.monotonic()
         for block in range(20):
+            if monitor is not None:
+                if monitor.done():
+                    monitor.result()
+                    raise RuntimeError("DSP trace stopped early")
+                if trace:
+                    require(time.monotonic() - trace[-1][0] < 0.5, "Stale DSP trace")
+                else:
+                    require(index == 1 and time.monotonic() - start < 0.5, "Missing DSP trace")
             if pending.done():
                 pending.result()
             elif time.monotonic() - start > 1.8:
@@ -190,6 +233,10 @@ def playback(player, pool, seconds, *, compare=False, readings=None):
         if recording:
             require(recording.done(), "Slow microphone capture")
             readings.append(recording.result())
+    if monitor is not None:
+        stop.set()
+        monitor.result(timeout=1)
+        require(trace and trace[-1][0] - trace[0][0] >= seconds - 1, "Short DSP trace")
     for _ in range(5):
         player.stdin.write(SILENCE)
     return samples
@@ -216,7 +263,7 @@ def report_comparison(samples):
     print("Both excursion peaks responded in the expected order")
 
 
-def run(seconds, *, compare=False, levels=False):
+def run(seconds, *, compare=False, levels=False, trace_mode=False):
     compatible = Path("/sys/firmware/devicetree/base/compatible").read_bytes()
     require(compatible.startswith(b"sony,pdx215-generic\0"), "Unexpected board")
     def idle():
@@ -225,18 +272,22 @@ def run(seconds, *, compare=False, levels=False):
     require(idle(), "Amplifiers busy")
     check_route(False)
     readings = [] if levels else None
+    trace = [] if trace_mode else None
+    stop = Event()
     if levels:
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
         check_mics()
     command = ["aplay", "--fatal-errors", "-q", "-D", f"hw:{CARD},0", "-t", "raw",
                "-c2", "-r48000", "-f", "S16_LE", "-d", str(seconds + 5)]
-    with ThreadPoolExecutor(max_workers=2 if levels else 1) as pool, subprocess.Popen(
+    with ThreadPoolExecutor(max_workers=2 if levels or trace_mode else 1) as pool, subprocess.Popen(
             command, stdin=subprocess.PIPE) as player:
         try:
-            samples = playback(player, pool, seconds, compare=compare, readings=readings)
+            samples = playback(player, pool, seconds, compare=compare, readings=readings,
+                               trace=trace, stop=stop)
             player.stdin.close()
             require(player.wait(timeout=3) == 0, "Playback failed")
         finally:
+            stop.set()
             if player.poll() is None:
                 player.kill()
                 player.wait()
@@ -252,6 +303,8 @@ def run(seconds, *, compare=False, levels=False):
         report_comparison(samples)
     if levels:
         report_levels(readings, samples)
+    if trace_mode:
+        report_trace(trace)
     for side in "LR":
         print(side, "raw ranges")
         for i, name in enumerate(METRICS, 1):
@@ -267,8 +320,11 @@ if __name__ == "__main__":
     mode.add_argument("--play", choices=(12, 120), type=int, metavar="{12,120}")
     mode.add_argument("--compare", action="store_true",
                       help="Compare quiet, left, right, stereo and quiet in one stream")
+    mode.add_argument("--trace", action="store_true",
+                      help="Run the same comparison with additional read-only DSP samples at 10 Hz")
     mode.add_argument("--levels", action="store_true",
                       help="Use internal microphones for six 1.2-second relative level checks")
     args = parser.parse_args()
-    seconds = 4 * len(LEVEL_PHASES) if args.levels else 4 * len(PHASES) if args.compare else args.play
-    run(seconds, compare=args.compare, levels=args.levels)
+    compare = args.compare or args.trace
+    seconds = 4 * len(LEVEL_PHASES) if args.levels else 4 * len(PHASES) if compare else args.play
+    run(seconds, compare=compare, levels=args.levels, trace_mode=args.trace)
