@@ -131,7 +131,38 @@ aplay -D plughw:XperiaPDX215,0 stereo.wav
 
 Use a 48 kHz stereo WAV for testing. The kernel enforces minimum analog
 gain and −46 dB digital attenuation during playback. Expect quiet output.
-Only short streams have been tested. Extended use remains unverified.
+
+### Monitored playback test
+
+On a provisioned phone with the speaker route selected, wait for both
+amplifiers to suspend. From the repository root on the phone, run
+the [short test](tests/speaker_playback.py) first. It plays separate
+1.5 kHz and 1 kHz tones at one eighth of full digital scale. No microphone,
+mixer writes or recording files are involved.
+
+```sh
+timeout -k 2 34 python3 -B fedora/tests/speaker_playback.py --play 12
+```
+
+Only after a clean pass and a return to idle, the longer test is available.
+
+```sh
+timeout -k 2 142 python3 -B fedora/tests/speaker_playback.py --play 120
+```
+
+The test starts with silence and checks both live DSPs before sending
+tones. It checks calibration, gain, heartbeat, protection events and
+the shared interrupt every two seconds. Stop on any failure and inspect
+the kernel log. The host tests in `make test` use simulated controls.
+
+One XQ-BC52 completed 12 and 120 seconds with 7 and 61 paired checks
+respectively, including the initial silent check. Both chips muted
+and suspended after each run. The reported power stayed at zero even
+as the excursion readings changed. Treat all reported ranges as raw
+firmware data. These tests establish neither a power rating nor a safe
+gain increase. Higher levels and longer sessions remain unverified.
+
+### Inspecting faults
 
 The [pinned kernel](../boot/kernel.commit) monitors both CS35L41 amplifiers.
 An unreadable interrupt state or a hardware protection event can block
