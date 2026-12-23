@@ -461,6 +461,13 @@ set and the power field read zero. Treat these two fields as raw DSP
 diagnostics. A zero value alone cannot tell you whether the loudspeaker
 is receiving a signal. The standard image has no SD1 capture endpoint.
 
+The [paired DSP and voltage measurements](https://github.com/aapokaapo/linux-sony-pdx215/blob/main/docs/hardware.md#audio-integration)
+also show what happens when the test tone amplitude is halved at
+level 20. The median DSP tone dropped by about 6 dB on both channels
+and VMON followed. The power word remained zero throughout. Keep the
+gain limit unchanged until coil temperature and limiting under load
+can be verified independently.
+
 ### Optional acoustic check
 
 `--levels`, `--volume-steps` and `--headroom` use the microphones. Run in a quiet
