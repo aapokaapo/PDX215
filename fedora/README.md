@@ -383,7 +383,7 @@ coil temperature, electrical power or a safe gain increase.
 
 ### Optional acoustic check
 
-Both `--levels` and `--headroom` use the internal microphones. Run in a quiet
+`--levels`, `--volume-steps` and `--headroom` use the microphones. Run in a quiet
 room with the internal Mic route selected on MultiMedia2. `--levels` captures
 six 1.2-second samples in memory on the device. It discards the first
 200 ms of each capture to exclude codec startup and saves no recordings.
@@ -399,6 +399,28 @@ with silence at both ends. Doubling a linear amplitude gives about
 a missing increase or a failed protection check makes the test fail.
 Room noise and device position can affect the result. This check cannot
 determine sound pressure, electrical power or a safe gain setting.
+
+### Checking the stereo volume steps
+
+This optional test **changes the shared speaker volume**. Use the
+provisioned speaker and internal microphone routes after `--levels`
+passes. Start at level 20 with the phone away from your ears. Keep
+the volume keys and other mixer clients idle during the check.
+
+```sh
+timeout -k 5 55 python3 -B fedora/tests/speaker_playback.py --volume-steps
+```
+
+The test holds the input peak at 2048 out of 32768 and requests levels
+20, 21, 22, 23 and 20 between two quiet intervals. It checks both
+digital volume readbacks and the protection DSPs. Seven short microphone
+captures stay in memory. Each step should add about 2 dB. A weak signal,
+clipping, a missing increase or a deviation greater than 1.5 dB from the
+expected change stops the test. This measures relative response only.
+
+The test restores level 20 after an error if the requested level is still
+21–23. A manual mute stays in effect. After a forced termination check
+the volume before using the speakers again.
 
 ### Measuring response near full-scale input
 

@@ -465,6 +465,49 @@ class TestSpeakerPlayback(unittest.TestCase):
             probe.playback(player, Immediate(), 32, readings=[], headroom=17)
         self.assertEqual(len(player.stdin.getvalue()), 150 * len(probe.SILENCE))
 
+    def test_volume_steps(self):
+        player = Player()
+        capture = [{s: (n, 0.1) for s in "LR"} for n in (0, 10, 12.59, 15.85, 19.95, 10, 0)]
+        with patch.object(probe, "sample", return_value={}), patch.object(
+                probe, "capture_levels", side_effect=capture), patch.object(
+                probe, "step_sample", return_value={}) as step, redirect_stdout(StringIO()):
+            probe.playback(player, Immediate(), 28, readings=[], volume_steps=True)
+        self.assertEqual([call.args[1:] for call in step.call_args_list],
+                         [(20, 21), (21, 22), (22, 23), (23, 20)])
+        for i in range(7):
+            start = (30 + i * 40) * len(probe.SILENCE)
+            for value, _ in probe.marker_levels(player.stdin.getvalue()[start:start+192000]).values():
+                self.assertAlmostEqual(value, 2048 if 1 <= i <= 5 else 0, delta=1)
+        for bad in ((10, 0.1), (12.59, 9), (24, 0.1)):
+            capture[2]["R"] = bad
+            with patch.object(probe, "sample", return_value={}), patch.object(
+                    probe, "capture_levels", side_effect=capture), patch.object(
+                    probe, "step_sample", return_value={}) as step, redirect_stdout(StringIO()), \
+                    self.assertRaises(RuntimeError):
+                probe.playback(Player(), Immediate(), 28, readings=[], volume_steps=True)
+            step.assert_called_once_with({}, 20, 21)
+
+    def test_volume_restore(self):
+        for current in ("0", "20", "22", "43"):
+            with patch.object(probe, "control", side_effect=["20", current]), patch.object(
+                    probe, "set_volume") as write, self.assertRaisesRegex(RuntimeError, "test failure"):
+                with probe.temporary_volume():
+                    raise RuntimeError("test failure")
+            if current == "22":
+                write.assert_called_once_with(20)
+            else:
+                write.assert_not_called()
+        with patch.object(probe, "control", return_value="21"), patch.object(
+                probe.subprocess, "run") as run:
+            with self.assertRaises(RuntimeError), probe.temporary_volume():
+                self.fail("unexpected start")
+            with self.assertRaises(RuntimeError):
+                probe.step_sample(None, 20, 21)
+            for value in (0, 19, 24, 43):
+                with self.assertRaises(RuntimeError):
+                    probe.set_volume(value)
+            run.assert_not_called()
+
     def test_levels(self):
         readings = []
         samples = [{s: (1, 0, 0, i, 0) for s in "LR"} for i in range(13)]
