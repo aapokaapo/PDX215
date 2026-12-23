@@ -147,6 +147,28 @@ to the matching monitor streams. Microphone samples and DSP logger
 words use other scales. The check cannot authenticate the files or
 establish safe speaker power. It does not install firmware or enable playback.
 
+#### Checking speaker gains without playback
+
+On a provisioned XQ-BC52, select the speaker route, unplug the headphones
+and wait for both amplifiers to suspend. Run this from the checkout on
+the phone with read access to ALSA and the installed Cirrus firmware.
+
+```sh
+python3 -I -B fedora/tests/speaker_playback.py --gain-audit
+```
+
+The audit checks both installed protection profiles, the ALSA control
+ranges, mute behavior in the scale definitions and the selected indices.
+It opens no PCM, writes no controls and leaves the DSPs suspended.
+Level 20 requests −46 dB during playback. Level 0 requests mute.
+
+The [CS35L41 gain scale](https://lists.openwall.net/linux-kernel/2024/04/10/1177)
+starts at +0.5 dB and advances by 1 dB per index. Both analog controls
+use index 0. The installed protection profiles specify +18.5 dB, matching
+index 18 on the stock media route. The reported −18 dB difference is
+expected here. **Do not compensate for it.** This check cannot establish
+coil temperature, DSP limiting or a higher safe output level.
+
 #### Verifying the transfer on a provisioned phone
 
 Use an idle XQ-BC52 with the speaker route selected, headphones unplugged,

@@ -29,6 +29,40 @@ class Immediate:
 
 
 class TestSpeakerPlayback(unittest.TestCase):
+    @staticmethod
+    def gain_response(name, index):
+        scale = ("-86.00dB,step=2.00dB,mute=1" if name == probe.VOLUME else
+                 "0.50dB,step=1.00dB,mute=0")
+        return (f"numid=108,iface=MIXER,name='{name}'\n"
+                "  ; type=INTEGER,access=rw---R--,values=1,min=0,max=20,step=0\n"
+                f"  : values={index}\n  | dBscale-min={scale}\n")
+
+    @patch.object(probe, "check_idle")
+    @patch.object(probe, "installed_tuning")
+    @patch.object(probe, "read_control")
+    def test_idle_gain_audit(self, read, tuning, idle):
+        for level, target in [(20, "-46.0 dB"), (1, "-84.0 dB"), (0, "mute")]:
+            read.side_effect = lambda name: self.gain_response(name, level if name == probe.VOLUME else 0)
+            with redirect_stdout(StringIO()) as output:
+                probe.audit_gains()
+            self.assertIn(f"target {target},", output.getvalue())
+            self.assertEqual(output.getvalue().count("difference -18.0 dB"), 2)
+        self.assertEqual(tuning.call_count, 3)
+        self.assertEqual(idle.call_count, 6)
+        read.side_effect = lambda name: self.gain_response(name, int(name == "R Analog PCM Volume"))
+        with self.assertRaisesRegex(RuntimeError, "R analog"):
+            probe.audit_gains()
+
+    @patch.object(probe, "read_control")
+    def test_reject_changed_gain_encoding(self, read):
+        response = self.gain_response(probe.VOLUME, 20)
+        for old, new in (("max=20", "max=43"), ("-86.00", "-84.00"), ("2.00dB", "1.00dB"),
+                         ("mute=1", "mute=0"), ("values=20", "values=21"),
+                         ("values=20", "values=20\n  : values=0"), ("Protected", "Unknown")):
+            read.return_value = response.replace(old, new)
+            with self.subTest(old=old), self.assertRaises(RuntimeError):
+                probe.gain_setting(probe.VOLUME, -86, 2, True)
+
     def test_preload_memory_bounds(self):
         words = tuple(range(1470))
         with tempfile.TemporaryDirectory() as tmp:

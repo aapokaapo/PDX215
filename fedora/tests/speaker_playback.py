@@ -37,10 +37,15 @@ TRACE_FIELDS = METRICS + (VMON_FLAG, "DIAG_F0_STATUS", "DIAG_F0",
                           "DIAG_Z_LOW_DIFF", "RTLOG_STATE")
 
 
-def control(name):
+def read_control(name):
     key = "iface=CARD," if name == "Headphone Jack" else ""
-    text = subprocess.check_output(
-        ["/usr/bin/amixer", "-c", CARD, "cget", key + "name=" + name], text=True, timeout=1)
+    return subprocess.check_output(
+        ["/usr/bin/amixer", "-c", CARD, "cget", key + "name=" + name],
+        text=True, timeout=1, env={**os.environ, "LC_ALL": "C"})
+
+
+def control(name):
+    text = read_control(name)
     values = re.findall(r"^\s*: values=(\S+)$", text, re.M)
     require(len(values) == 1, f"Unreadable control {name}")
     return values[0]
@@ -788,6 +793,42 @@ def installed_tuning():
     return profiles
 
 
+def gain_setting(name, minimum, step, mute):
+    """Read the index and its entire dB scale from the same amixer response."""
+    text = read_control(name)
+    rows = [line.strip() for line in text.splitlines() if line.strip()]
+    require(len(rows) == 4 and rows[0].endswith(f",iface=MIXER,name='{name}'") and
+            re.fullmatch(r"; type=INTEGER,access=[a-zA-Z-]+,values=1,min=0,max=20,step=0", rows[1]) and
+            rows[3] == f"| dBscale-min={minimum:.2f}dB,step={step:.2f}dB,mute={int(mute)}",
+            f"Unexpected gain range or scale for {name}")
+    value = re.fullmatch(r": values=([0-9]+)", rows[2])
+    require(value and int(value[1]) <= 20, f"Unexpected gain index for {name}")
+    index = int(value[1])
+    return index, None if mute and not index else minimum + step * index
+
+
+def audit_gains():
+    """Compare the idle mixer's configured targets with the installed WMDR metadata."""
+    from fedora.tests.speaker_profiles import PROTECTION_GAIN_DB
+
+    check_idle()
+    installed_tuning()
+    level, digital = gain_setting(VOLUME, -86, 2, True)
+    results = []
+    for side in "LR":
+        index, analog = gain_setting(side + " Analog PCM Volume", 0.5, 1, False)
+        require(index == 0, f"Unexpected {side} analog gain")
+        results.append(f"{side} analog {analog:.1f} dB, protection profile {PROTECTION_GAIN_DB:.1f} dB, "
+                       f"difference {analog - PROTECTION_GAIN_DB:+.1f} dB")
+    check_idle()
+    expect(VOLUME, str(level))
+    target = "mute" if digital is None else f"{digital:.1f} dB"
+    print(f"Protected level {level}/20, playback target {target}, idle output muted")
+    for result in results:
+        print(result)
+    print("Configured gains only. Limiting and coil temperature remain unverified.")
+
+
 def register_position(ranges, start, count):
     """Locate a contiguous range in the CS35L41 debugfs registers file."""
     rows = 0
@@ -971,6 +1012,8 @@ if __name__ == "__main__":
                       help="Observe both DSPs for two seconds without starting playback")
     mode.add_argument("--verify-tuning", action="store_true",
                       help="Compare the preloaded Sony tuning against DSP memory via debugfs")
+    mode.add_argument("--gain-audit", action="store_true",
+                      help="Check idle ALSA gain scales and installed protection files without playback")
     mode.add_argument("--silence", type=int, choices=(500, 2000), metavar="{500,2000}",
                       help="Observe preparation for the selected milliseconds, then play two seconds of zeros")
     mode.add_argument("--reprepare", action="store_true",
@@ -989,6 +1032,9 @@ if __name__ == "__main__":
     mode.add_argument("--headroom", type=int, choices=(17, 20),
                       help="Measure the stereo input sweep with microphones at the selected existing level")
     args = parser.parse_args()
+    if args.gain_audit:
+        audit_gains()
+        sys.exit(0)
     if args.verify_tuning:
         verify_preloaded()
         sys.exit(0)

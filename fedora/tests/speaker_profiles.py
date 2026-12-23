@@ -11,6 +11,7 @@ VMON_MV = 12300
 IMON_MA = 2100
 VMON_MV_PER_COUNT = VMON_MV / 32768
 IMON_MA_PER_COUNT = IMON_MA / 32768
+PROTECTION_GAIN_DB = 18.5
 YM_BASE = 0x0e
 TUNING_START = 116
 CSPL_VERSION = 0x1d2f00
@@ -128,7 +129,7 @@ def check_tuning(blob, name, side, mode):
         "sample_rate": 48000,
         "signal_chain": "Enhance Protect Lite Mono" if protection else "Calibration",
         # Both calibration filenames say 18pt5. Use the embedded metadata.
-        "amplifier_gain": 18.5 if protection else 17.5,
+        "amplifier_gain": PROTECTION_GAIN_DB if protection else 17.5,
     }
     if not isinstance(metadata, dict) or any(metadata.get(k) != v for k, v in expected.items()):
         raise ValueError(f"Wrong speaker tuning metadata: {name}")
