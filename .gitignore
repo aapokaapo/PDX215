@@ -9,6 +9,7 @@ __pycache__/
 *.sin
 *.mbn
 *.bin
+*.wmfw
 *.ko
 *.dtb
 *.dtbo

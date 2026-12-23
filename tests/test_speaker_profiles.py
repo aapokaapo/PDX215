@@ -1,0 +1,191 @@
+# SPDX-License-Identifier: GPL-2.0-only
+"""Synthetic HALO records only. No Sony images or handset data required."""
+import contextlib
+import io
+import json
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+
+from fedora.tests.speaker_profiles import check_profiles, inspect_vendor, protection_defaults
+
+
+def pack_words(words):
+    packed = b"".join(w.to_bytes(3, "little") for w in words)
+    return b"".join(packed[i:i+4][::-1] for i in range(0, len(packed), 4))
+
+
+def program(prot):
+    sizes = (0x5a4, 0x7fc) if prot else (0x524, 0x7f8)
+    header = struct.pack("<4sIHHII", b"WMFW", 40, 0x300, 0x304, *sizes) + bytes(20)
+
+    def block(offset, words):
+        data = pack_words(words)
+        return struct.pack("<II", 0x11000000 + offset, len(data)) + data
+
+    layout = block(0, [0, 0, 0, 0x400a4, 0x1b00, 0, 0, 0, 0, 2,
+                       0xcd, 0x1d2f00, 0x94, 0x4e, 0, 0])
+    first = block(0x94, [1, 0, 0, 0, 0x50102, 0, 0, 23])
+    last = block(0xd4, [0, 0, 0xabcdef, 0, 0, 0, 0, 1, 0, 0, 0x7fffff, 0x123456])
+    return header, layout, first, last, block
+
+
+def coefficients(prot, left=True):
+    words = [0] * (1468 if prot else 272)
+    words[0], words[3] = len(words) + 2, 1236
+    words[9:11] = [48000, 32]
+    if prot:
+        words[603] = 0xaed5 if left else 0x98fa
+        words[598:601] = [32, 3, 0x176db7]
+        words[643:647] = [7, 6, 8, 0x433333]
+        words[1014:1018] = [7, 6, 10, 0x433333]
+        words[1042:1046] = [7, 9, 11, 0x626666]
+        words[1070] = 0x2edb6d
+    else:
+        words[263] = 0x2527 if left else 0x2279
+        words[48:51] = [32, 1, 0x176db7]
+    return words
+
+
+def record(kind, data, alg=0, prot=True):
+    offset = {0x12: 308, 6: 6280 if prot else 1496}.get(kind, 0)
+    header = struct.pack("<HH4I", offset, kind, alg, 0x1d2f0000 if alg else 0, 0, len(data))
+    return header + data + bytes(-len(data) % 4)
+
+
+def unpacked_tail(prot, left):
+    values = (0x800000, 0x7fffff) if prot else (0x7fffff, 0x800000)
+    return struct.pack(">II", 0x80000 if prot else 3, values[0 if left else 1])
+
+
+def fixture(name):
+    prot = "-prot." in name
+    if name.endswith(".wmfw"):
+        return b"".join(program(prot)[:4])
+    side = "Left" if "/L-" in name else "Right"
+    profile = "Prot&Act_Final" if prot else "Calibration"
+    path = f"PDX-215_PVT\\Tuning{side}\\{side}_{profile}_18pt5.bin"
+    meta = json.dumps({
+        "client_tuning_name": f"PDX-215_{side}_{profile}",
+        "platform": "halo", "sample_rate": 48000, "amplifier_model": "CS35L41B",
+        "amplifier_gain": 18.5 if prot else 17.5,
+        "signal_chain": "Enhance Protect Lite Mono" if prot else "Calibration",
+    }).encode()
+    header = struct.pack("<4sIII", b"WMDR", 16, 0x01001b00, 0x04030000)
+    packed = pack_words(coefficients(prot, side == "Left"))
+    tail = unpacked_tail(prot, side == "Left")
+    return (header + record(0xfe00, path.encode())
+            + record(0x12, packed, 0xcd) + record(6, tail, 0xcd, prot)
+            + record(0xfc00, meta + b"\0"))
+
+
+class SpeakerProfiles(unittest.TestCase):
+    def test_packed_protection_defaults(self):
+        header, layout, first, last, block = program(True)
+        image = header + layout + first + last
+        self.assertEqual(protection_defaults(image), {
+            "CSPL_ENABLE": 1, "CSPL_TEMPERATURE": 0x50102, "CAL_AMBIENT": 23,
+            "BDLOG_MAX_TEMP": 0xabcdef, "BDLOG_VMON_LOW_FLAG": 1,
+            "ATTENUATION": 0x7fffff, "SPK_OUTPUT_POWER": 0x123456})
+        for bad in (image[:-1], image + b"x", image + last, header + layout + first,
+                    header + first + last, image + block(1, [0]*4),
+                    image + block(0x5a4, [0]*4), image + block(0x10, [0]*3),
+                    image + struct.pack("<II", 0x05000000, 4) + bytes(4)):
+            with self.assertRaises(ValueError):
+                protection_defaults(bad)
+
+    def test_only_channel_specific_protection(self):
+        profiles = check_profiles(fixture)
+        expected = {
+            f"cs35l41-dsp1-spk-prot-sony-pdx215-{side.lower()}.{extension}":
+                fixture(f"firmware/{side}-cs35l41-dsp1-spk-prot.{extension}")
+            for side in "LR" for extension in ("bin", "wmfw")
+        }
+        self.assertEqual(profiles, expected)
+
+    def test_incomplete_or_wrong_pair(self):
+        for read in (lambda n: fixture(n)[:16],
+                     lambda n: fixture(n.replace("/R-", "/L-")),
+                     lambda n: fixture(n).replace(b"WMDR", b"FAIL"),
+                     lambda n: fixture(n).replace(b"\4", b"\2")):
+            with self.subTest(read=read), self.assertRaises(ValueError):
+                check_profiles(read)
+
+    def test_swapped_coefficients(self):
+        def swapped(name):
+            return fixture(name.translate(str.maketrans("LR", "RL")))
+
+        with self.assertRaisesRegex(ValueError, "Wrong speaker tuning"):
+            check_profiles(swapped)
+
+    def test_bad_tuning_records(self):
+        for mode in ("prot", "cali"):
+            target = f"firmware/L-cs35l41-dsp1-spk-{mode}.bin"
+            blob = fixture(target)
+            gain = b"18.5" if mode == "prot" else b"17.5"
+            for bad in (blob[:-1], blob[:29], blob + record(0xfc00, b"{}"),
+                        blob.replace(record(6, unpacked_tail(mode == "prot", True), 0xcd, mode == "prot"),
+                                     record(6, bytes(4), 0xcd, mode == "prot")),
+                        blob[:32] + b"\xff" * 4 + blob[36:],
+                        blob.replace(b"\xcd\0\0\0", b"\xcc\0\0\0"),
+                        blob.replace(b"PDX-215_Left", b"PDX-215_Rght"),
+                        blob.replace(b"TuningLeft", b"TuningRght"),
+                        blob.replace(b"48000", b"44100"), blob.replace(gain, b"16.5"),
+                        blob.replace(b"CS35L41B", b"CS35L40B"), blob.replace(b"{", b"!"),
+                        blob.replace(b"signal_chain", b"sample_rate ")):
+                with self.subTest(mode=mode, size=len(bad)), self.assertRaises(ValueError):
+                    check_profiles(lambda n, bad=bad, target=target: bad if n == target else fixture(n))
+
+    def test_duplicate_metadata_key(self):
+        target = "firmware/R-cs35l41-dsp1-spk-prot.bin"
+        blob = fixture(target)
+        prefix = blob[:blob.rindex(b"\x00\x00\x00\xfc")]
+        bad = prefix + record(0xfc00, b'{"sample_rate":44100,"sample_rate":48000}\0')
+        with self.assertRaisesRegex(ValueError, "Duplicate tuning metadata"):
+            check_profiles(lambda n, bad=bad, target=target: bad if n == target else fixture(n))
+
+    def test_monitor_words_and_channel_payload(self):
+        for mode, indices in (("prot", (0, 3, 9, 600, 603, 646, 1017, 1045, 1070)),
+                              ("cali", (0, 3, 10, 50, 263))):
+            target = f"firmware/L-cs35l41-dsp1-spk-{mode}.bin"
+            original = fixture(target)
+            words = coefficients(mode == "prot")
+            for index in indices:
+                changed = words.copy()
+                changed[index] ^= 1
+                bad = original.replace(pack_words(words), pack_words(changed))
+                with self.subTest(mode=mode, index=index), self.assertRaises(ValueError):
+                    check_profiles(lambda n, bad=bad, target=target: bad if n == target else fixture(n))
+
+    def test_ym_offsets_and_version(self):
+        for mode in ("prot", "cali"):
+            target = f"firmware/L-cs35l41-dsp1-spk-{mode}.bin"
+            blob = fixture(target)
+            packed = blob.index(struct.pack("<HH", 308, 0x12))
+            tail = blob.index(struct.pack("<HH", 6280 if mode == "prot" else 1496, 6))
+            for pos in (8, packed, packed + 8, tail, tail + 12, tail + 20, tail + 23, tail + 24, tail + 27):
+                bad = bytearray(blob)
+                bad[pos] ^= 4
+                with self.subTest(mode=mode, pos=pos), self.assertRaises(ValueError):
+                    check_profiles(lambda n, bad=bad, target=target: bytes(bad) if n == target else fixture(n))
+
+    def test_vendor_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "firmware").mkdir()
+            for mode in ("prot", "cali"):
+                for side in "LR":
+                    for ext in ("wmfw", "bin"):
+                        name = f"firmware/{side}-cs35l41-dsp1-spk-{mode}.{ext}"
+                        (root / name).write_bytes(fixture(name))
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                inspect_vendor(root)
+            self.assertIn("remain unverified", output.getvalue())
+            path = root / "firmware/L-cs35l41-dsp1-spk-cali.wmfw"
+            path.unlink()
+            with self.assertRaises(ValueError):
+                inspect_vendor(root)
+            path.symlink_to("R-cs35l41-dsp1-spk-cali.wmfw")
+            with self.assertRaises(ValueError):
+                inspect_vendor(root)

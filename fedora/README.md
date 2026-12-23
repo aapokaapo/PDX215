@@ -119,6 +119,30 @@ only after both channels succeed and remove it when the service stops.
 The file contains no calibration data. Never create it manually to force
 the route. The kernel checks the selected calibration at each start.
 
+#### Checking Sony speaker profiles offline
+
+If you already have the extracted XQ-BC52 vendor directory, check its
+speaker profiles on the build host. The layout was verified with the
+Customized EEA 61.2.A.0.472A release. Other releases may differ.
+
+```sh
+python3 -B fedora/tests/speaker_profiles.py /path/to/vendor
+```
+
+The directory must contain `firmware/{L,R}-cs35l41-dsp1-spk-{prot,cali}.{wmfw,bin}`
+with all eight combinations present as regular files. Keep them outside
+Git. The check reads the DSP program headers, both algorithm tables,
+channel labels, memory offsets and selected coefficients. It checks
+both channel payloads even when the file names look correct. It leaves
+the files untouched and requires no device or TA data.
+
+The coefficients match the [reference CS35L41 monitor ranges](https://github.com/LineageOS/android_kernel_samsung_sm8250/blob/9ac73d6d2540da4708564b26e6e8a800136523e4/include/linux/mfd/cs35l41/calibration.h#L49-L55)
+under specific fixed-point interpretations. The check cannot authenticate
+the files, calibrate the external feedback stream or establish safe
+speaker power. It does not install firmware or enable playback.
+
+#### Selecting the speaker route
+
 On a provisioned phone, close playback clients and disconnect headphones
 before selecting the route. A UCM session should disable `Speaker`
 before switching to `Headphones` because both use MultiMedia1.

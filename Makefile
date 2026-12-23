@@ -37,7 +37,7 @@ phone: prepare
 	python3 -B -m boot.package
 
 test:
-	python3 -B -m unittest firmware.tests.test_phone charge.tests.test_setting tests.test_bluetooth tests.test_build tests.test_kernel tests.test_flash tests.test_speaker_playback
+	python3 -B -m unittest firmware.tests.test_phone charge.tests.test_setting tests.test_bluetooth tests.test_build tests.test_kernel tests.test_flash tests.test_speaker_playback tests.test_speaker_profiles
 	@mkdir -p out/tests
 	$(CC) -I. -O2 -Wall -Wextra -Werror tests/storage.c -o out/tests/storage
 	./out/tests/storage
