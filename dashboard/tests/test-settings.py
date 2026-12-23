@@ -84,7 +84,8 @@ set -eu
 [ "$1" = -c ] && [ "$2" = XperiaPDX215 ] || exit 1
 [ "$4" = 'name=Protected Speaker Playback Volume' ] || exit 1
 case "$3" in
-    cget) echo "  : values=$(cat volume)" ;;
+    cget) echo "  ; type=INTEGER,access=rw---R--,values=1,min=0,max=$(cat maximum),step=0"
+          echo "  : values=$(cat volume)" ;;
     cset) echo "$5" >volume ;;
     *) exit 1 ;;
 esac
@@ -108,6 +109,8 @@ esac
     (work/'pdx-speakers').mkdir()
     (work/'pdx-speakers/ready').touch()
     volume = work/'volume'
+    maximum = work/'maximum'
+    maximum.write_text('20')
     volume.write_text('20')
     for i in range(2):
         state=work/f'0-004{i}/power/runtime_status'
@@ -116,6 +119,12 @@ esac
     for direction,target in [('up',20),('down',19),('up',20)]:
         key(direction)
         assert int(volume.read_text())==target and int(level.read_text())==32
+    maximum.write_text('43')
+    for target in [*range(21,44),43]:
+        key('up')
+        assert int(volume.read_text())==target and int(level.read_text())==32
+    key('down')
+    assert int(volume.read_text())==42
     volume.write_text('0')
     key('down')
     assert int(volume.read_text())==0 and int(level.read_text())==32

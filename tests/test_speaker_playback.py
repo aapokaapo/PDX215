@@ -43,7 +43,7 @@ class TestSpeakerPlayback(unittest.TestCase):
         self.assertEqual(len(trace), 6)
         self.assertEqual(refill.call_count, 5)
         self.assertEqual(pair.call_args_list[0].args[1], previous)
-        route.assert_called_once_with(True)
+        route.assert_called_once_with(True, ramp=True)
         clock.side_effect = [.15]
         with self.assertRaisesRegex(RuntimeError, "Late"):
             probe.sample_phase(pcm, None, None, 0, previous, refill)
@@ -348,9 +348,19 @@ class TestSpeakerPlayback(unittest.TestCase):
             route[side + " PCM Source"] = "1"
             route[side + " Analog PCM Volume"] = "0"
             route[side + " Digital PCM Volume"] = "449"
+        route["Protected Speaker Playback Volume"] = "20"
         control.side_effect = route.__getitem__
         interrupts.return_value = " 173: 0 0 0 0 msmgpio 36 Level cs35l41, cs35l41"
         probe.check_route(True)
+        for raw in ("353", "401", "448"):
+            with patch.dict(route, {"L Digital PCM Volume": raw}):
+                probe.check_route(True, ramp=True)
+                with self.assertRaises(RuntimeError):
+                    probe.check_route(True)
+        for key, raw in (("L Digital PCM Volume", "352"), ("L Digital PCM Volume", "450"),
+                         ("R Digital PCM Volume", "401"), ("Protected Speaker Playback Volume", "43")):
+            with patch.dict(route, {key: raw}), self.assertRaises(RuntimeError):
+                probe.check_route(True, ramp=True)
         for key in route:
             with self.subTest(key=key), patch.dict(route, {key: "unexpected"}):
                 with self.assertRaises(RuntimeError):
@@ -416,7 +426,7 @@ class TestSpeakerPlayback(unittest.TestCase):
         with patch.object(probe, "check_route") as route, patch.object(
                 probe, "dsp_words"), patch.object(probe, "read_pair"):
             probe.sample(None, 17)
-            route.assert_called_once_with(True, 17)
+            route.assert_called_once_with(True, 17, False)
 
     def test_headroom(self):
         peaks = (0, 4096, 8192, 16384, 24576, 30720, 4096, 0)

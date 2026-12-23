@@ -14,9 +14,10 @@ adjust() {
             ctl="name=Protected Speaker Playback Volume"
             if state=$(/usr/bin/amixer -c XperiaPDX215 cget "$ctl" 2>/dev/null); then
                 value=$(printf '%s\n' "$state" | sed -n 's/^  : values=\([0-9][0-9]*\)$/\1/p')
-                [ "$value" -ge 0 ] && [ "$value" -le 20 ] || return 1
+                maximum=$(printf '%s\n' "$state" | sed -n 's/^  ; type=INTEGER,.*min=0,max=\([0-9][0-9]*\),step=[01]$/\1/p')
+                [ "$value" -ge 0 ] && [ "$value" -le "$maximum" ] || return 1
                 if [ "$1" = up ]; then
-                    [ "$value" -lt 20 ] || return 0
+                    [ "$value" -lt "$maximum" ] || return 0
                     value=$((value+1))
                 else
                     [ "$value" -gt 0 ] || return 0

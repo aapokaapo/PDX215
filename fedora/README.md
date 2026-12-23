@@ -184,7 +184,7 @@ aplay -D plughw:XperiaPDX215,0 stereo.wav
 ```
 
 Use a 48 kHz stereo WAV for testing. The kernel enforces minimum analog
-gain and at least 46 dB of digital attenuation during playback.
+gain and checks the calibration of both channels.
 
 The side keys adjust the speakers while both calibrated amplifiers are
 active. When they are idle the keys adjust screen brightness in steps
@@ -192,9 +192,17 @@ of 64, within the panel's normal 32–2047 range. The dashboard brightness
 slider stays available during playback. Recovery keeps brightness keys.
 
 Use the shared ALSA control to set a level before or during playback.
-Zero mutes both speakers. Levels 1–20 span −84 to −46 dB in 2 dB steps.
-The upper limit is the previously tested quiet level. The driver
-applies a live request on the next protection poll (about 100 ms).
+Zero mutes both speakers. Levels 1–43 span −84 to 0 dB in 2 dB steps.
+The kernel starts at 20 (−46 dB). A mixer service can restore a saved
+level. Check the level before playback and start low with the phone
+away from your ears. Level 43 matches Sony's digital setting. Continuous
+output at this level has not been validated on the Linux audio path.
+
+On start, resume or unmute, the left speaker starts 12 dB below the
+selected level. It reaches 6 dB below after about 2.2 seconds and
+the selected level after another second. The right speaker plays at
+the selected level from the start. The next protection poll applies
+volume changes. The normal polling interval after startup is 100 ms.
 The requested value is separate from the raw digital volume readback,
 which returns to mute on stop. Leave both analog gain controls at zero.
 These commands show the setting, select level 17 and mute the pair.

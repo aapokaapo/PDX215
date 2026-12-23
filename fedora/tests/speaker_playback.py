@@ -44,9 +44,11 @@ def expect(name, value):
     require(control(name) == value, f"Unexpected {name}")
 
 
-def check_route(active, index=20):
+def check_route(active, index=20, ramp=False):
     require(index in (17, 20), "Unexpected speaker level")
     require(READY.is_file() and READY.stat().st_size == 0, "Missing calibration marker")
+    if active:
+        expect("Protected Speaker Playback Volume", str(index))
     expect("Headphone Jack", "off")
     expect("RX_CODEC_DMA_RX_0 Audio Mixer MultiMedia1", "off")
     expect("SEN_MI2S_RX Audio Mixer MultiMedia1", "on")
@@ -54,7 +56,13 @@ def check_route(active, index=20):
         expect(side + " Protected Speaker Switch", "on")
         expect(side + " PCM Source", "1")
         expect(side + " Analog PCM Volume", "0")
-        expect(side + " Digital PCM Volume", str(129 + 16 * index) if active else "0")
+        name = side + " Digital PCM Volume"
+        target = 129 + 16 * index if active else 0
+        if active and ramp and side == "L":
+            raw = control(name)
+            require(raw.isdecimal() and target - 96 <= int(raw) <= target, "Unexpected " + name)
+        else:
+            expect(name, str(target))
     lines = [s for s in Path("/proc/interrupts").read_text().splitlines() if "cs35l41" in s]
     require(len(lines) == 1, "Missing shared speaker interrupt")
     counts = re.match(r"\s*\d+:((?:\s+\d+)+)\s+\D", lines[0])
@@ -74,8 +82,8 @@ def read_pair(word, previous, fields):
     return rows
 
 
-def sample(previous, index=20):
-    check_route(True, index)
+def sample(previous, index=20, ramp=False):
+    check_route(True, index, ramp)
     with dsp_words() as word:
         return read_pair(word, previous, METRICS)
 
@@ -236,7 +244,7 @@ def playback(player, pool, seconds, *, compare=False, readings=None, trace=None,
         if index == 1 and trace is not None:
             require(compare and stop is not None, "Trace requires comparison")
             monitor = pool.submit(trace_dsp, stop, trace)
-        pending = pool.submit(sample, previous, headroom) if headroom else pool.submit(sample, previous)
+        pending = pool.submit(sample, previous, headroom or 20, index < 2)
         recording = pool.submit(capture_levels) if levels and index and index % 2 == 0 else None
         start = time.monotonic()
         for block in range(20):
@@ -384,7 +392,10 @@ def sample_phase(lib, pcm, word, origin, previous=None, refill=None, *, duration
         require(end - start < 0.1, "Slow DSP read")
         require(lib.snd_pcm_state(pcm) == state, "PCM left " + name)
         trace.append((end - origin, previous))
-    check_route(bool(refill))
+    if refill:
+        check_route(True, ramp=True)
+    else:
+        check_route(False)
     require(lib.snd_pcm_state(pcm) == state, "PCM left " + name)
     return trace
 
@@ -474,6 +485,8 @@ def run(seconds, *, compare=False, levels=False, trace_mode=False, headroom=None
         expect("Protected Speaker Playback Volume", str(headroom))
         print("Fixed stereo volume", headroom, flush=True)
         levels = True
+    else:
+        expect("Protected Speaker Playback Volume", "20")
     readings = [] if levels else None
     trace = [] if trace_mode else None
     windows = [] if trace_mode else None
