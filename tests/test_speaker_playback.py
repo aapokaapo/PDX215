@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Host checks. Never open a PCM or mixer."""
 from concurrent.futures import Future
-from io import BytesIO
+from contextlib import redirect_stdout
+from io import BytesIO, StringIO
 import struct
 import unittest
 from unittest.mock import patch
@@ -112,3 +113,44 @@ class TestSpeakerPlayback(unittest.TestCase):
         self.assertEqual(len(samples), 7)
         self.assertEqual(player.stdin.getvalue(),
                          probe.SILENCE * 30 + b"".join(probe.tone()) * 12 + probe.SILENCE * 5)
+
+    def test_compare_stream(self):
+        player = Player()
+        data = [{s: (i, i, 3, i * 5, 0) for s in "LR"} for i in range(11)]
+        data[4]["R"] = (4, 4, 3, 10, 0)
+        with patch.object(probe, "sample", side_effect=data):
+            samples = probe.playback(player, Immediate(), 20, compare=True)
+        self.assertEqual(samples, data)
+        pcm = player.stdin.getvalue()
+        size = len(probe.SILENCE)
+        self.assertEqual(len(pcm), 235 * size)
+        self.assertEqual(pcm[:70 * size], probe.SILENCE * 70)
+        self.assertEqual(pcm[-45 * size:], probe.SILENCE * 45)
+        stereo = b"".join(probe.tone()) * 4
+        self.assertEqual(pcm[150 * size:190 * size], stereo)
+        for side, start in enumerate((70, 110)):
+            mono = pcm[start * size:(start + 40) * size]
+            for byte in range(4):
+                expected = stereo[byte::4] if byte // 2 == side else bytes(len(stereo) // 4)
+                self.assertEqual(mono[byte::4], expected)
+        with redirect_stdout(StringIO()) as result:
+            probe.report_comparison(samples)
+        self.assertIn("left L 4 3 20 0", result.getvalue())
+        self.assertIn("quiet R 10 3 50 0", result.getvalue())
+        self.assertIn("L SPK_OUTPUT_POWER constant", result.getvalue())
+        self.assertIn("peaks responded", result.getvalue())
+        with self.assertRaises(RuntimeError):
+            probe.report_comparison(samples[:-1])
+        for idx, side, exc in ((4, "L", 10), (4, "R", 11), (6, "R", 10)):
+            with self.subTest(idx=idx, side=side), redirect_stdout(StringIO()):
+                invalid = [pair.copy() for pair in samples]
+                invalid[idx][side] = (idx, idx, 3, exc, 0)
+                with self.assertRaises(RuntimeError):
+                    probe.report_comparison(invalid)
+
+    def test_compare_requires_initial_guard(self):
+        player = Player()
+        with patch.object(probe, "sample", side_effect=RuntimeError("fault")):
+            with self.assertRaisesRegex(RuntimeError, "fault"):
+                probe.playback(player, Immediate(), 20, compare=True)
+        self.assertEqual(player.stdin.getvalue(), probe.SILENCE * 10)

@@ -162,6 +162,29 @@ as the excursion readings changed. Treat all reported ranges as raw
 firmware data. These tests establish neither a power rating nor a safe
 gain increase. Higher levels and longer sessions remain unverified.
 
+### Comparing speaker responses
+
+After a successful short test and return to idle, run this optional
+20-second check at the same fixed level.
+
+```sh
+timeout -k 2 42 python3 -B fedora/tests/speaker_playback.py --compare
+```
+
+The test holds one stream open through five four-second phases. It sends
+silence, left only, right only, stereo and finally silence. The table
+uses the second reading in each phase to allow queued audio to drain.
+Both DSPs must remain healthy. The left excursion peak must rise first
+while the right peak stays at its baseline. The right peak must rise
+when its tone starts. A failed comparison needs investigation and does
+not identify the cause by itself.
+
+On the test handset, both peak values persisted through the final
+silence. They cannot indicate whether audio is currently playing.
+Temperature readings were constant within each run and the power
+field remained zero. Keep the gain cap in place. The test checks DSP
+responses. Acoustic output and coil temperature remain unverified.
+
 ### Inspecting faults
 
 The [pinned kernel](../boot/kernel.commit) monitors both CS35L41 amplifiers.

@@ -16,6 +16,9 @@ SILENCE = bytes(RATE * 4 // 10)
 FAULTS = ("CSPL_STATE", "CSPL_ERRORNO", "BDLOG_OVER_TEMP_COUNT",
           "BDLOG_OVER_EXC_COUNT", "BDLOG_ABNORMAL_MUTE")
 METRICS = ("CSPL_TEMPERATURE", "BDLOG_MAX_TEMP", "BDLOG_MAX_EXC", "SPK_OUTPUT_POWER")
+# Keep one PCM open. The first read after each change may still see queued
+# samples from the preceding phase. Report the second read, two seconds in.
+PHASES = ("quiet", "left", "right", "stereo", "quiet")
 
 
 def require(ok, message):
@@ -82,16 +85,31 @@ def tone():
     return [data[i:i+len(SILENCE)] for i in range(0, len(data), len(SILENCE))]
 
 
-def playback(player, pool, seconds):
-    blocks = tone()
+def stimulus():
+    stereo = tone()
+    patterns = {"quiet": [SILENCE] * 10, "stereo": stereo}
+    for channel, name in enumerate(("left", "right")):
+        blocks = []
+        for block in stereo:
+            samples = bytearray(len(block))
+            for byte in (2 * channel, 2 * channel + 1):
+                samples[byte::4] = block[byte::4]
+            blocks.append(samples)
+        patterns[name] = blocks
+    return patterns
+
+
+def playback(player, pool, seconds, *, compare=False):
+    patterns = stimulus()
+    phases = [phase for phase in PHASES for _ in range(2)] if compare else ["stereo"] * (seconds // 2)
+    require(len(phases) * 2 == seconds, "Invalid stimulus duration")
     previous = None
     samples = []
-    remaining = seconds * 10
     # Feed only silence until both live DSPs pass. Keep writing in 100 ms
     # blocks during reads. A missed measurement deadline aborts playback.
     for _ in range(10):
         player.stdin.write(SILENCE)
-    while True:
+    for phase in ["quiet", *phases]:
         pending = pool.submit(sample, previous)
         start = time.monotonic()
         for block in range(20):
@@ -99,21 +117,37 @@ def playback(player, pool, seconds):
                 pending.result()
             elif time.monotonic() - start > 1.8:
                 raise RuntimeError("Slow telemetry")
-            audible = previous is not None and remaining > 0
-            player.stdin.write(blocks[block % 10] if audible else SILENCE)
-            if audible:
-                remaining -= 1
+            player.stdin.write(patterns[phase][block % 10])
         require(pending.done(), "Missing telemetry")
         previous = pending.result()
         samples.append(previous)
-        if remaining == 0:
-            break
     for _ in range(5):
         player.stdin.write(SILENCE)
     return samples
 
 
-def run(seconds):
+def report_comparison(samples):
+    require(len(samples) == 1 + 2 * len(PHASES), "Incomplete comparison")
+    print("phase channel", *METRICS)
+    for phase, pair in zip(PHASES, samples[2::2], strict=True):
+        for side in "LR":
+            print(phase, side, *pair[side][1:])
+    for side in "LR":
+        for i, name in enumerate(METRICS, 1):
+            if len({s[side][i] for s in samples}) == 1:
+                print(side, name, "constant across all checks")
+    print("Raw DSP words only. A zero power field does not establish zero output.")
+    # A running maximum can retain an earlier peak. Check each channel
+    # only at its first stimulus, never require it to drop in silence.
+    exc = 1 + METRICS.index("BDLOG_MAX_EXC")
+    quiet, left, right, _, _ = samples[2::2]
+    require(left["L"][exc] > quiet["L"][exc], "No left excursion response")
+    require(left["R"][exc] == quiet["R"][exc], "Right peak changed during left stimulus")
+    require(right["R"][exc] > left["R"][exc], "No right excursion response")
+    print("Both excursion peaks responded in the expected order")
+
+
+def run(seconds, *, compare=False):
     compatible = Path("/sys/firmware/devicetree/base/compatible").read_bytes()
     require(compatible.startswith(b"sony,pdx215-generic\0"), "Unexpected board")
     chips = sorted(Path("/sys/bus/i2c/drivers/cs35l41").glob("*-004[01]/power/runtime_status"))
@@ -129,7 +163,7 @@ def run(seconds):
     with ThreadPoolExecutor(max_workers=1) as pool, subprocess.Popen(
             command, stdin=subprocess.PIPE) as player:
         try:
-            samples = playback(player, pool, seconds)
+            samples = playback(player, pool, seconds, compare=compare)
             player.stdin.close()
             require(player.wait(timeout=3) == 0, "Playback failed")
         finally:
@@ -142,15 +176,22 @@ def run(seconds):
         time.sleep(0.25)
     require(idle(), "Amplifiers did not suspend")
     check_route(False)
+    if compare:
+        report_comparison(samples)
     for side in "LR":
         print(side, "raw ranges")
         for i, name in enumerate(METRICS, 1):
             values = [s[side][i] for s in samples]
             print(name, min(values), max(values))
-    print(seconds, "s stereo,", len(samples), "paired checks, muted and suspended")
+    print(seconds, "s comparison," if compare else "s stereo,",
+          len(samples), "paired checks, muted and suspended")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--play", choices=(12, 120), type=int, required=True, metavar="{12,120}")
-    run(parser.parse_args().play)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--play", choices=(12, 120), type=int, metavar="{12,120}")
+    mode.add_argument("--compare", action="store_true",
+                      help="Compare quiet, left, right, stereo and quiet in one stream")
+    args = parser.parse_args()
+    run(4 * len(PHASES) if args.compare else args.play, compare=args.compare)
