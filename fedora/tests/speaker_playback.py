@@ -2,43 +2,27 @@
 """Opt-in, fixed-level stereo playback check for a provisioned PDX215."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 import math
 from pathlib import Path
 import re
+import resource
+from statistics import median
 import struct
 import subprocess
+import sys
 import time
 
-CARD = "XperiaPDX215"
-READY = Path("/run/pdx-speakers/ready")
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from fedora.speaker_status import CARD, FAULTS, METRICS, READY, control, require, runtime_states, word
+
 RATE = 48000
 SILENCE = bytes(RATE * 4 // 10)
-FAULTS = ("CSPL_STATE", "CSPL_ERRORNO", "BDLOG_OVER_TEMP_COUNT",
-          "BDLOG_OVER_EXC_COUNT", "BDLOG_ABNORMAL_MUTE")
-METRICS = ("CSPL_TEMPERATURE", "BDLOG_MAX_TEMP", "BDLOG_MAX_EXC", "SPK_OUTPUT_POWER")
 # Keep one PCM open. The first read after each change may still see queued
 # samples from the preceding phase. Report the second read, two seconds in.
 PHASES = ("quiet", "left", "right", "stereo", "quiet")
-
-
-def require(ok, message):
-    if not ok:
-        raise RuntimeError(message)
-
-
-def control(name):
-    key = "iface=CARD," if name == "Headphone Jack" else ""
-    text = subprocess.check_output(
-        ["amixer", "-c", CARD, "cget", key + "name=" + name], text=True, timeout=1)
-    values = re.findall(r"^\s*: values=(\S+)$", text, re.M)
-    require(len(values) == 1, f"Unreadable control {name}")
-    return values[0]
-
-
-def word(name):
-    value = control(name)
-    require(re.fullmatch(r"0x00(?:,0x[0-9a-fA-F]{2}){3}", value), f"Invalid word {name}")
-    return int.from_bytes(bytes(int(b, 16) for b in value.split(",")), "big")
+LEVEL_PHASES = ("quiet", "left-low", "left", "right-low", "right", "quiet")
 
 
 def expect(name, value):
@@ -75,6 +59,68 @@ def sample(previous):
     return rows
 
 
+def check_mics():
+    expect("MultiMedia2 Mixer TX_CODEC_DMA_TX_3", "on")
+    expect("MultiMedia2 Mixer TX_CODEC_DMA_TX_0", "off")
+    for channel, mux, gain in ((0, 4, 84), (1, 1, 79)):
+        expect(f"TX DMIC MUX{channel}", str(mux))
+        expect(f"TX_DEC{channel} Volume", str(gain))
+        expect(f"TX_AIF1_CAP Mixer DEC{channel}", "on")
+
+
+def marker_levels(raw):
+    """Keep only median marker and nearby noise amplitudes from five 200 ms windows."""
+    require(len(raw) == RATE * 4, "Incomplete stereo capture")
+    result = {}
+    for channel, (side, hz) in enumerate((("L", 1500), ("R", 1000))):
+        pcm = struct.unpack("<96000h", raw)[channel::2]
+        require(max(map(abs, pcm)) < 32767, "Clipped microphone input")
+        # All five bins are multiples of 50 Hz. Fold ten 20 ms periods
+        # before projecting so the result remains coherent over 200 ms.
+        markers, noise = [], []
+        for start in range(0, RATE, 9600):
+            window = pcm[start:start + 9600]
+            folded = [sum(window[i::960]) for i in range(960)]
+            bins = []
+            for f in (hz, hz - 100, hz - 50, hz + 50, hz + 100):
+                w = math.tau * f / RATE
+                x = sum(v * math.cos(w * i) for i, v in enumerate(folded))
+                y = sum(v * math.sin(w * i) for i, v in enumerate(folded))
+                bins.append(math.hypot(x, y) / 4800)
+            markers.append(bins[0])
+            noise.append(max(bins[1:]))
+        result[side] = median(markers), median(noise)
+    return result
+
+
+def capture_levels():
+    check_mics()
+    # Codec startup clips in the first 100 ms even in a quiet room.
+    # Discard two 100 ms periods and reject clipping in the whole next second.
+    raw = subprocess.check_output(
+        ["arecord", "--fatal-errors", "-q", "-D", f"hw:{CARD},1", "-t", "raw",
+         "-c2", "-r48000", "-f", "S16_LE", "-s", "57600"], timeout=1.65)
+    check_mics()
+    return marker_levels(raw[9600 * 4:])
+
+
+def report_levels(readings, samples):
+    require(len(readings) == len(LEVEL_PHASES) and len(samples) == 1 + 2 * len(readings),
+            "Incomplete level comparison")
+    exc = 1 + METRICS.index("BDLOG_MAX_EXC")
+    for side, index in (("L", 1), ("R", 3)):
+        low, high = readings[index][side], readings[index + 1][side]
+        floor = max(readings[0][side][0], readings[-1][side][0], low[1], high[1], 1e-9)
+        require(min(low[0], high[0]) >= 2 * floor, side + " marker too close to noise")
+        change = 20 * math.log10(high[0] / low[0])
+        margin = 20 * math.log10(min(low[0], high[0]) / floor)
+        peaks = [samples[2 * (i + 1)][side][exc] for i in (0, index, index + 1)]
+        print(side, f"microphone change {change:+.2f} dB, minimum margin {margin:.2f} dB,"
+              f" raw excursion peaks {peaks}")
+        require(peaks[0] < peaks[1] < peaks[2], side + " excursion did not follow steps")
+        require(change > 0, side + " acoustic response did not increase")
+
+
 def tone():
     # One second, fixed peak 4096/32768 with a 10 ms taper at each end.
     data = bytearray()
@@ -85,7 +131,7 @@ def tone():
     return [data[i:i+len(SILENCE)] for i in range(0, len(data), len(SILENCE))]
 
 
-def stimulus():
+def stimulus(levels=False):
     stereo = tone()
     patterns = {"quiet": [SILENCE] * 10, "stereo": stereo}
     for channel, name in enumerate(("left", "right")):
@@ -96,12 +142,19 @@ def stimulus():
                 samples[byte::4] = block[byte::4]
             blocks.append(samples)
         patterns[name] = blocks
+        if levels:
+            patterns[name + "-low"] = [
+                struct.pack("<9600h", *(round(v / 2) for v in struct.unpack("<9600h", b)))
+                for b in blocks]
     return patterns
 
 
-def playback(player, pool, seconds, *, compare=False):
-    patterns = stimulus()
-    phases = [phase for phase in PHASES for _ in range(2)] if compare else ["stereo"] * (seconds // 2)
+def playback(player, pool, seconds, *, compare=False, readings=None):
+    levels = readings is not None
+    require(not (levels and compare), "Conflicting test modes")
+    patterns = stimulus(levels)
+    sequence = LEVEL_PHASES if levels else PHASES if compare else ()
+    phases = [phase for phase in sequence for _ in range(2)] if sequence else ["stereo"] * (seconds // 2)
     require(len(phases) * 2 == seconds, "Invalid stimulus duration")
     previous = None
     samples = []
@@ -109,18 +162,24 @@ def playback(player, pool, seconds, *, compare=False):
     # blocks during reads. A missed measurement deadline aborts playback.
     for _ in range(10):
         player.stdin.write(SILENCE)
-    for phase in ["quiet", *phases]:
+    for index, phase in enumerate(["quiet", *phases]):
         pending = pool.submit(sample, previous)
+        recording = pool.submit(capture_levels) if levels and index and index % 2 == 0 else None
         start = time.monotonic()
         for block in range(20):
             if pending.done():
                 pending.result()
             elif time.monotonic() - start > 1.8:
                 raise RuntimeError("Slow telemetry")
+            if recording and recording.done():
+                recording.result()
             player.stdin.write(patterns[phase][block % 10])
         require(pending.done(), "Missing telemetry")
         previous = pending.result()
         samples.append(previous)
+        if recording:
+            require(recording.done(), "Slow microphone capture")
+            readings.append(recording.result())
     for _ in range(5):
         player.stdin.write(SILENCE)
     return samples
@@ -147,29 +206,32 @@ def report_comparison(samples):
     print("Both excursion peaks responded in the expected order")
 
 
-def run(seconds, *, compare=False):
+def run(seconds, *, compare=False, levels=False):
     compatible = Path("/sys/firmware/devicetree/base/compatible").read_bytes()
     require(compatible.startswith(b"sony,pdx215-generic\0"), "Unexpected board")
-    chips = sorted(Path("/sys/bus/i2c/drivers/cs35l41").glob("*-004[01]/power/runtime_status"))
-    require(len(chips) == 2, "Expected two amplifiers")
-
     def idle():
-        return all(p.read_text().strip() == "suspended" for p in chips)
+        return runtime_states() == ["suspended", "suspended"]
 
     require(idle(), "Amplifiers busy")
     check_route(False)
+    readings = [] if levels else None
+    if levels:
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        check_mics()
     command = ["aplay", "--fatal-errors", "-q", "-D", f"hw:{CARD},0", "-t", "raw",
                "-c2", "-r48000", "-f", "S16_LE", "-d", str(seconds + 5)]
-    with ThreadPoolExecutor(max_workers=1) as pool, subprocess.Popen(
+    with ThreadPoolExecutor(max_workers=2 if levels else 1) as pool, subprocess.Popen(
             command, stdin=subprocess.PIPE) as player:
         try:
-            samples = playback(player, pool, seconds, compare=compare)
+            samples = playback(player, pool, seconds, compare=compare, readings=readings)
             player.stdin.close()
             require(player.wait(timeout=3) == 0, "Playback failed")
         finally:
             if player.poll() is None:
                 player.kill()
                 player.wait()
+            with suppress(BrokenPipeError):
+                player.stdin.close()
     for _ in range(40):
         if idle():
             break
@@ -178,12 +240,14 @@ def run(seconds, *, compare=False):
     check_route(False)
     if compare:
         report_comparison(samples)
+    if levels:
+        report_levels(readings, samples)
     for side in "LR":
         print(side, "raw ranges")
         for i, name in enumerate(METRICS, 1):
             values = [s[side][i] for s in samples]
             print(name, min(values), max(values))
-    print(seconds, "s comparison," if compare else "s stereo,",
+    print(seconds, "s comparison," if compare or levels else "s stereo,",
           len(samples), "paired checks, muted and suspended")
 
 
@@ -193,5 +257,8 @@ if __name__ == "__main__":
     mode.add_argument("--play", choices=(12, 120), type=int, metavar="{12,120}")
     mode.add_argument("--compare", action="store_true",
                       help="Compare quiet, left, right, stereo and quiet in one stream")
+    mode.add_argument("--levels", action="store_true",
+                      help="Use internal microphones for six 1.2-second relative level checks")
     args = parser.parse_args()
-    run(4 * len(PHASES) if args.compare else args.play, compare=args.compare)
+    seconds = 4 * len(LEVEL_PHASES) if args.levels else 4 * len(PHASES) if args.compare else args.play
+    run(seconds, compare=args.compare, levels=args.levels)

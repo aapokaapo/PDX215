@@ -7,6 +7,7 @@ import struct
 import unittest
 from unittest.mock import patch
 
+from fedora import speaker_status as status
 from fedora.tests import speaker_playback as probe
 
 
@@ -41,7 +42,7 @@ class TestSpeakerPlayback(unittest.TestCase):
     def test_word(self):
         for raw, expected in (("0x00,0x05,0x00,0x16", 327702), ("0x00", None),
                               ("0xff,0xff,0xff,0xff", None), ("", None)):
-            with self.subTest(raw=raw), patch.object(probe, "control", return_value=raw):
+            with self.subTest(raw=raw), patch.object(status, "control", return_value=raw):
                 if expected is None:
                     with self.assertRaises(RuntimeError):
                         probe.word("field")
@@ -154,3 +155,86 @@ class TestSpeakerPlayback(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "fault"):
                 probe.playback(player, Immediate(), 20, compare=True)
         self.assertEqual(player.stdin.getvalue(), probe.SILENCE * 10)
+
+    def test_levels(self):
+        readings = []
+        samples = [{s: (1, 0, 0, i, 0) for s in "LR"} for i in range(13)]
+        player = Player()
+        with patch.object(probe, "sample", side_effect=samples), patch.object(
+                probe, "capture_levels", return_value={}) as capture:
+            probe.playback(player, Immediate(), 24, readings=readings)
+        self.assertEqual(capture.call_count, 6)
+        pcm = player.stdin.getvalue()
+        levels = []
+        for i in range(6):
+            start = (30 + i * 40) * len(probe.SILENCE)
+            levels.append(probe.marker_levels(pcm[start:start + 192000]))
+        for side, index in (("L", 1), ("R", 3)):
+            self.assertAlmostEqual(levels[index][side][0], 2048, delta=1)
+            self.assertAlmostEqual(levels[index + 1][side][0], 4096, delta=1)
+            self.assertEqual(levels[index]["R" if side == "L" else "L"][0], 0)
+        with redirect_stdout(StringIO()) as result:
+            probe.report_levels(levels, samples)
+        self.assertEqual(result.getvalue().count("+6.02 dB"), 2)
+        levels[0] = levels[2]
+        with self.assertRaisesRegex(RuntimeError, "noise"):
+            probe.report_levels(levels, samples)
+        for raw in (bytes(20), b"\xff\x7f" * 96000):
+            with self.assertRaises(RuntimeError):
+                probe.marker_levels(raw)
+
+    @patch.object(probe, "capture_levels", side_effect=AssertionError("unexpected capture"))
+    @patch.object(probe, "sample", return_value={"L": (1,), "R": (2,)})
+    def test_microphone_opt_in(self, sample, capture):
+        for seconds in (12, 20):
+            probe.playback(Player(), Immediate(), seconds, compare=seconds == 20)
+        capture.assert_not_called()
+
+    @patch.object(probe, "check_mics")
+    @patch.object(probe.subprocess, "check_output")
+    def test_codec_startup_clip(self, read, mics):
+        startup = b"\xff\x7f" * 19200
+        read.return_value = startup + bytes(192000)
+        self.assertEqual(probe.capture_levels()["L"], (0, 0))
+        read.return_value = startup + b"\xff\x7f" + bytes(191998)
+        with self.assertRaisesRegex(RuntimeError, "Clipped"):
+            probe.capture_levels()
+
+
+@patch.object(status, "READY")
+@patch.object(status, "runtime_states")
+@patch.object(status, "word")
+class TestSpeakerStatus(unittest.TestCase):
+    def test_no_idle_access(self, word, states, ready):
+        ready.is_file.return_value = False
+        self.assertEqual(status.snapshot(), {"state": "unprovisioned"})
+        states.assert_not_called()
+        ready.is_file.return_value = True
+        ready.stat.return_value.st_size = 0
+        states.return_value = ["suspended", "suspended"]
+        self.assertEqual(status.snapshot(), {"state": "suspended"})
+        states.return_value = ["active", "suspended"]
+        with self.assertRaises(RuntimeError):
+            status.snapshot()
+        word.assert_not_called()
+
+    def test_active(self, word, states, ready):
+        ready.stat.return_value.st_size = 0
+        states.return_value = ["active", "active"]
+        values = {s + " DSP1 Protection cd CAL_SET_STATUS": 2 for s in "LR"}
+        values["R DSP1 Protection cd BDLOG_MAX_EXC"] = 1234
+        word.side_effect = lambda name: values.get(name, 0)
+        with self.assertRaisesRegex(RuntimeError, "heartbeat"):
+            status.snapshot()
+        with patch.object(status, "heartbeat", side_effect=[1, 2, 3, 4] * 4):
+            result = status.snapshot()
+            self.assertEqual(result["state"], "running")
+            self.assertEqual(result["channels"]["R"]["raw"]["BDLOG_MAX_EXC"], 1234)
+            values["L DSP1 Protection cd BDLOG_OVER_TEMP_COUNT"] = 1
+            self.assertEqual(status.snapshot()["state"], "fault")
+            values["L DSP1 Protection cd BDLOG_OVER_TEMP_COUNT"] = 0
+            values["R DSP1 Protection cd CAL_SET_STATUS"] = 0
+            self.assertEqual(status.snapshot()["state"], "fault")
+            states.side_effect = [["active"] * 2, ["suspended"] * 2]
+            with self.assertRaisesRegex(RuntimeError, "state changed"):
+                status.snapshot()

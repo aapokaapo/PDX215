@@ -132,6 +132,27 @@ aplay -D plughw:XperiaPDX215,0 stereo.wav
 Use a 48 kHz stereo WAV for testing. The kernel enforces minimum analog
 gain and −46 dB digital attenuation during playback. Expect quiet output.
 
+### Read-only speaker status
+
+Run `pdx-speaker-status` to print one JSON snapshot. The command uses
+ALSA control reads. It never starts playback or capture. When both chips
+are suspended it skips the mixer entirely. The root filesystem includes
+the [reader](speaker_status.py) at `/usr/local/bin/pdx-speaker-status`.
+
+| State | Meaning |
+|---|---|
+| `unprovisioned` | No valid calibration readiness marker |
+| `suspended` | Both amplifiers idle |
+| `running` | Both DSP heartbeats advanced during the sample |
+| `fault` | A calibration or protection check failed |
+| `unavailable` | Incomplete, inaccessible, transitioning or stale snapshot |
+
+Only `running` and `fault` include `channels.L` and `channels.R`.
+Each includes `calibrated`, `events` and `raw`. The latter contains
+uncalibrated firmware readings. Do not label them as watts or degrees.
+The command exits with status 1 for `fault` and `unavailable`. It can
+also report `running` during digital silence.
+
 ### Monitored playback test
 
 On a provisioned phone with the speaker route selected, wait for both
@@ -184,6 +205,25 @@ silence. They cannot indicate whether audio is currently playing.
 Temperature readings were constant within each run and the power
 field remained zero. Keep the gain cap in place. The test checks DSP
 responses. Acoustic output and coil temperature remain unverified.
+
+### Optional acoustic check
+
+Only `--levels` opens the internal microphones. Run it in a quiet room
+with the internal Mic route selected on MultiMedia2. The test captures
+six 1.2-second samples in memory on the device. It discards the first
+200 ms of each capture to exclude codec startup and saves no recordings.
+It checks both channels for clipping in every remaining second.
+
+```sh
+timeout -k 2 46 python3 -B fedora/tests/speaker_playback.py --levels
+```
+
+The test compares input peaks 2048 and 4096 on each speaker in turn,
+with silence at both ends. Doubling a linear amplitude gives about
+6.02 dB. The result is a relative microphone level. A low signal margin,
+a missing increase or a failed protection check makes the test fail.
+Room noise and device position can affect the result. This check cannot
+determine sound pressure, electrical power or a safe gain setting.
 
 ### Inspecting faults
 
