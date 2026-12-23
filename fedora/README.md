@@ -449,20 +449,23 @@ clipping, a missing increase or a deviation greater than 1.5 dB from the
 expected change stops the test. This measures relative response only.
 
 Each level uses one continuous four-second stereo signal with 50 ms
-fades. A separate process analyzes the microphone samples. A monitoring
-thread checks both DSPs independently of playback buffering. It stops
-playback if the temperature, maximum temperature or output power word
-changes from its initial quiet value on either side. It also stops on
-a protection fault, a stalled heartbeat, a read taking 100 ms or more,
-or a gap of 350 ms or more between completed reads.
+fades. A separate process analyzes the microphone samples. The test
+rejects zero and all-ones temperature words and requires zero output
+power in initial silence. A change in either temperature word or output
+power on either channel stops playback. A separate timer checks the
+100 ms read deadline and 350 ms maximum gap even when both the DSP
+reader and audio writer are blocked. Scheduling can delay detection.
+These diagnostic checks cannot establish watts, degrees Celsius or
+thermal headroom on this firmware.
 
-These are diagnostic stop conditions. The raw words have no verified
-conversion to degrees Celsius or watts on this firmware. Unchanged
-readings cannot establish thermal headroom or justify higher levels.
-
-The test restores level 20 after an error if the requested level is still
-21–23. A manual mute stays in effect. After a forced termination check
-the volume before using the speakers again.
+Only the audio feeder changes the shared volume. It briefly locks the
+ALSA element, checks the old level and the guard, then writes and reads
+back the new level. Another mixer may report busy during that transaction.
+Use Ctrl+C to abort. A successful manual mute between transactions is
+preserved. Cleanup restores level 20 only for an outstanding test level.
+If restoration fails, cleanup requests mute and verifies it. Check the
+reported mixer state before using the speakers again after any error or
+forced termination.
 
 ### Measuring response near full-scale input
 

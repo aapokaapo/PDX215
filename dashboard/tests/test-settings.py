@@ -84,7 +84,8 @@ set -eu
 [ "$1" = -c ] && [ "$2" = XperiaPDX215 ] || exit 1
 [ "$4" = 'name=Protected Speaker Playback Volume' ] || exit 1
 case "$3" in
-    cget) echo "  ; type=INTEGER,access=rw---R--,values=1,min=0,max=$(cat maximum),step=0"
+    cget) [ ! -f fail-read ] || exit 1
+          echo "  ; type=INTEGER,access=rw---R--,values=1,min=0,max=$(cat maximum),step=0"
           echo "  : values=$(cat volume)" ;;
     cset) echo "$5" >volume ;;
     *) exit 1 ;;
@@ -128,6 +129,12 @@ esac
     volume.write_text('0')
     key('down')
     assert int(volume.read_text())==0 and int(level.read_text())==32
+    # A failed audio command must never be retried as a brightness command.
+    (work/'fail-read').touch()
+    for _ in range(2):
+        result = subprocess.run(['sh','-c',hook,'hook','volume-up','down'],cwd=work)
+        assert result.returncode == 1 and int(level.read_text()) == 32 and int(volume.read_text()) == 0
+        mixer.chmod(0o600)
     state.write_text('suspended')
     key('up')
     assert int(volume.read_text())==0 and int(level.read_text())==96

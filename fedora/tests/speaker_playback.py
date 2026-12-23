@@ -14,12 +14,12 @@ from statistics import median
 import struct
 import subprocess
 import sys
-from threading import Event
+from threading import Event, Lock, Thread
 import time
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from fedora.speaker_status import (CARD, FAULTS, METRICS, READY, VMON_FLAG, dsp_words,
+from fedora.speaker_status import (CARD, FAULTS, METRICS, READY, VMON_FLAG, alsa_api, dsp_words,
                                    require, runtime_states)
 
 RATE = 48000
@@ -235,35 +235,92 @@ def stimulus(levels=False, *, hold=False):
     return patterns
 
 
-def set_volume(index):
-    require(index in (20, 21, 22, 23), "Unexpected speaker level")
-    subprocess.run(["/usr/bin/amixer", "-q", "-c", CARD, "cset", "name=" + VOLUME, str(index)],
-                   check=True, timeout=1)
-    expect(VOLUME, str(index))
+@contextmanager
+def locked_volume():
+    """Only lock the shared mixer element for a single read/modify/readback."""
+    lib = alsa_api()
+    ptr = ct.c_void_p
+    def bind(name, result, *args):
+        fn = getattr(lib, "snd_ctl_elem_" + name)
+        fn.restype = result
+        fn.argtypes = args
+
+    bind("id_sizeof", ct.c_size_t)
+    bind("info_get_id", None, ptr, ptr)
+    bind("info_is_writable", ct.c_int, ptr)
+    bind("info_get_min", ct.c_long, ptr)
+    bind("info_get_max", ct.c_long, ptr)
+    bind("lock", ct.c_int, ptr, ptr)
+    bind("value_set_id", None, ptr, ptr)
+    bind("value_get_integer", ct.c_long, ptr, ct.c_uint)
+    bind("value_set_integer", None, ptr, ct.c_uint, ct.c_long)
+    bind("write", ct.c_int, ptr, ptr)
+
+    handle = ptr()
+    info = ct.create_string_buffer(lib.snd_ctl_elem_info_sizeof())
+    ident = ct.create_string_buffer(lib.snd_ctl_elem_id_sizeof())
+    value = ct.create_string_buffer(lib.snd_ctl_elem_value_sizeof())
+
+    def read():
+        require(lib.snd_ctl_elem_read(handle, value) >= 0, "Cannot read speaker volume")
+        return lib.snd_ctl_elem_value_get_integer(value, 0)
+
+    def write(target, authorize=None):
+        require(target in (0, 20, 21, 22, 23), "Unexpected speaker level")
+        lib.snd_ctl_elem_value_set_integer(value, 0, target)
+        if authorize:
+            authorize()
+        rc = lib.snd_ctl_elem_write(handle, value)
+        require(rc >= 0, f"Cannot set speaker volume to {target} ({rc})")
+        require(read() == target, f"Cannot verify speaker volume {target}")
+
+    require(lib.snd_ctl_open(ct.byref(handle), f"hw:{CARD}".encode(), 0) >= 0,
+            "Cannot open speaker mixer")
+    try:
+        lib.snd_ctl_elem_info_set_interface(info, 2)  # SND_CTL_ELEM_IFACE_MIXER
+        lib.snd_ctl_elem_info_set_name(info, VOLUME.encode())
+        require(lib.snd_ctl_elem_info(handle, info) >= 0 and
+                lib.snd_ctl_elem_info_get_type(info) == 2 and  # INTEGER
+                lib.snd_ctl_elem_info_get_count(info) == 1 and
+                lib.snd_ctl_elem_info_is_readable(info) and lib.snd_ctl_elem_info_is_writable(info) and
+                lib.snd_ctl_elem_info_get_min(info) == 0 and lib.snd_ctl_elem_info_get_max(info) == 43,
+                "Unexpected speaker mixer")
+        lib.snd_ctl_elem_info_get_id(info, ident)
+        lib.snd_ctl_elem_value_set_id(value, ident)
+        require(lib.snd_ctl_elem_lock(handle, ident) >= 0, "Speaker volume busy")
+        yield read, write
+    finally:
+        # The kernel releases this file's element lock on close, even on failure.
+        lib.snd_ctl_close(handle)
 
 
 @contextmanager
 def temporary_volume():
-    """Keep the original quiet level on failure. Respect a manual mute."""
     expect(VOLUME, "20")
+    guard = StepGuard()
 
     def interrupt(signum, frame):
         raise SystemExit(128 + signum)
 
     handlers = {sig: signal.signal(sig, interrupt) for sig in (signal.SIGHUP, signal.SIGTERM)}
     try:
-        yield
+        yield guard
     finally:
-        for sig, handler in handlers.items():
-            signal.signal(sig, handler)
-        if control(VOLUME) in ("21", "22", "23"):
-            set_volume(20)
+        original = sys.exc_info()[1]
+        guard.done.set()
+        try:
+            guard.restore()
+        except Exception as error:
+            if original is None:
+                raise
+            original.add_note(f"Speaker cleanup: {error}")
+        finally:
+            for sig, handler in handlers.items():
+                signal.signal(sig, handler)
 
 
-def step_sample(previous, old, target):
-    expect(VOLUME, str(old))
-    set_volume(target)
-    # Allow for one 100 ms protection poll before checking both chips.
+def step_sample(previous, target):
+    # The feeder has already committed the change. This worker only reads.
     time.sleep(0.25)
     return sample(previous, target)
 
@@ -271,9 +328,17 @@ def step_sample(previous, old, target):
 class StepGuard:
     """Reject departures from silence, without assuming DSP units."""
 
+    READ, GAP = 0.1, 0.35
     fields = ("CSPL_TEMPERATURE", "BDLOG_MAX_TEMP", "SPK_OUTPUT_POWER")
 
     def __init__(self):
+        self.done = Event()
+        self.ready = Event()
+        self.sample_ready = Event()
+        self.gate = Lock()
+        self.owned = set()
+        self.error = None
+        self.read_start = None
         self.baseline = {}
         self.previous = None
         self.last = None
@@ -287,51 +352,129 @@ class StepGuard:
                 if not self.previous:
                     # The stock profile reports positive temperature words
                     # and zero power in settled silence. Never learn a load.
-                    require(value == 0 if name == "SPK_OUTPUT_POWER" else value > 0,
+                    require(value == 0 if name == "SPK_OUTPUT_POWER" else 0 < value < 0xffffff,
                             f"{side} unexpected quiet {name} {value}")
                     self.baseline[side, name] = value
                 initial = self.baseline[side, name]
                 require(value == initial, f"{side} {name} changed from {initial} to {value}")
 
     def poll(self, word):
-        start = time.monotonic()
+        with self.gate:
+            self.sample_ready.clear()
+            self.read_start = time.monotonic()
         pair = read_pair(word, self.previous, METRICS)
-        end = time.monotonic()
-        require(end - start < 0.1, f"Slow volume guard read ({(end-start)*1000:.1f} ms)")
-        if self.last is not None:
-            self.max_gap = max(self.max_gap, end - self.last)
-            require(self.max_gap < 0.35, "Stale volume guard")
-        self.check(pair)
-        self.last = end
-        self.previous = pair
-        self.count += 1
+        with self.gate:
+            end = time.monotonic()
+            require(end - self.read_start < self.READ, "Slow volume guard read")
+            if self.last is not None:
+                self.max_gap = max(self.max_gap, end - self.last)
+                require(self.max_gap < self.GAP, "Stale volume guard")
+            self.check(pair)
+            self.last = end
+            self.read_start = None
+            self.previous = pair
+            self.count += 1
+            self.sample_ready.set()
         if self.count == 1:
             for side in "LR":
                 print("Quiet raw", side, *(f"{k}={self.baseline[side, k]}" for k in self.fields),
                       flush=True)
 
-    def start(self, pool, stop, player):
-        with dsp_words() as word:
-            self.poll(word)
-        self.worker = pool.submit(self.monitor, stop, player)
+    def start(self, player):
+        self.player = player
+        self.last = time.monotonic()
+        self.reader = Thread(target=self.monitor, daemon=True)
+        self.timer = Thread(target=self.watchdog, daemon=True)
+        self.timer.start()
+        self.reader.start()
+        if not self.ready.wait(self.GAP):
+            self.fail(RuntimeError("Missing initial volume guard read"))
+        self.require_live()
 
-    def monitor(self, stop, player):
-        # A pipe write can block while aplay waits for buffer space.
-        # Stop the PCM even if the feeder cannot check our future yet.
+    def fail(self, error):
+        with self.gate:
+            if self.error is not None:
+                return
+            self.error = error
+            self.done.set()
+            self.sample_ready.set()
+        # Never wait for ALSA, the PCM writer or a log pipe to make progress.
+        self.player.kill()
+        self.ready.set()
+
+    def monitor(self):
         try:
             with dsp_words() as word:
-                while not stop.wait(0.1):
+                while not self.done.is_set():
                     self.poll(word)
+                    self.ready.set()
+                    self.done.wait(0.1)
         except Exception as exc:
-            print("Stopping playback:", exc, file=sys.stderr, flush=True)
-            player.kill()
-            raise
+            self.fail(exc)
 
-    def require_live(self):
-        if self.worker.done():
-            self.worker.result()
-            raise RuntimeError("Volume guard stopped early")
-        require(time.monotonic() - self.last < 0.35, "Stale volume guard")
+    def deadline(self):
+        now = time.monotonic()
+        if self.read_start is not None and now - self.read_start >= self.READ:
+            raise RuntimeError("Slow volume guard read")
+        require(now - self.last < self.GAP, "Stale volume guard")
+
+    def watchdog(self):
+        try:
+            while not self.done.wait(0.005):
+                with self.gate:
+                    self.deadline()
+        except Exception as exc:
+            self.fail(exc)
+
+    def require_live(self, transition=None):
+        with self.gate:
+            if self.error is not None:
+                raise self.error
+            require(self.ready.is_set() and not self.done.is_set(), "Inactive volume guard")
+            self.deadline()
+            if transition:
+                # Linearize against fail() and poll() immediately before the
+                # ioctl. Track both possibilities until readback succeeds.
+                require(self.sample_ready.is_set(), "Incomplete guard sample")
+                self.owned = set(transition)
+
+    def change(self, old, target):
+        require((old, target) in ((20, 21), (21, 22), (22, 23), (23, 20)),
+                "Unexpected speaker step")
+        # Only the PCM feeder writes. Re-check after every potentially slow
+        # mixer lookup. No queued task can change volume after cancellation.
+        require(self.sample_ready.wait(self.READ), "Missing guard sample")
+        with locked_volume() as (read, write):
+            require(read() == old, "Speaker volume changed externally")
+            self.require_live()
+            write(target, lambda: self.require_live((old, target)))
+            self.owned = {target}
+
+    def restore(self):
+        if not self.owned.intersection((21, 22, 23)):
+            return
+        with locked_volume() as (read, write):
+            try:
+                current = read()
+                if current not in self.owned or current in (0, 20):
+                    return
+                write(20)
+            except Exception as error:
+                # A latched amplifier fault rejects every nonzero request.
+                try:
+                    write(0)
+                except Exception as mute_error:
+                    raise RuntimeError(f"Unverified speaker state: {error}, mute failed: {mute_error}") from error
+                raise RuntimeError(f"Restore failed, verified mute: {error}") from error
+
+    def finish(self):
+        self.require_live()
+        self.done.set()
+        self.reader.join(timeout=self.GAP)
+        self.timer.join(timeout=self.GAP)
+        if self.error is not None:
+            raise self.error
+        require(not self.reader.is_alive(), "Volume guard failed to stop")
 
 
 def check_step(readings):
@@ -354,11 +497,11 @@ def check_step(readings):
 
 
 def playback(player, pool, seconds, *, compare=False, readings=None, trace=None, stop=None,
-             windows=None, headroom=None, volume_steps=False, hold=False, mic_pool=None):
+             windows=None, headroom=None, guard=None, hold=False, mic_pool=None):
     levels = readings is not None
     require(not (levels and compare), "Conflicting test modes")
     require(not hold or compare, "Sustained tones require comparison")
-    guard = StepGuard() if volume_steps else None
+    volume_steps = guard is not None
     if volume_steps:
         require(levels and trace is None and headroom is None and stop is not None,
                 "Volume steps require microphones and a stop event")
@@ -389,14 +532,15 @@ def playback(player, pool, seconds, *, compare=False, readings=None, trace=None,
         # Start in the initial quiet phase after PCM startup. Check again
         # before queuing any mixer change, even at a phase boundary.
         if guard and index == 1:
-            guard.start(pool, stop, player)
+            guard.start(player)
         if guard and index:
             guard.require_live()
         if index == 1 and trace is not None:
             require(compare and stop is not None, "Trace requires comparison")
             monitor = pool.submit(trace_dsp, stop, trace)
         if volume_steps and phase != "quiet" and phase != current:
-            pending = pool.submit(step_sample, previous, current, phase)
+            guard.change(current, phase)
+            pending = pool.submit(step_sample, previous, phase)
             current = phase
         else:
             pending = pool.submit(sample, previous, current, index < 2)
@@ -456,8 +600,7 @@ def playback(player, pool, seconds, *, compare=False, readings=None, trace=None,
                     if phase > prior > 0 and INPUT_PEAKS[len(readings)] > phase:
                         require(marker > readings[-2][side][0], side + " response stopped increasing")
     if guard:
-        stop.set()
-        guard.worker.result(timeout=1)
+        guard.finish()
     if monitor is not None:
         stop.set()
         monitor.result(timeout=1)
@@ -679,16 +822,23 @@ def run(seconds, *, compare=False, levels=False, trace_mode=False, headroom=None
     # Only the marker amplitudes leave the child. Never fork a live PCM.
     capture = (ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn"))
                if volume_steps else nullcontext())
-    with capture as mic_pool, ThreadPoolExecutor(max_workers=2 if levels or trace_mode else 1) as pool, \
-            subprocess.Popen(command, stdin=subprocess.PIPE) as player:
+    with (capture as mic_pool, ThreadPoolExecutor(max_workers=2 if levels or trace_mode else 1) as pool,
+          subprocess.Popen(command, stdin=subprocess.PIPE) as player,
+          temporary_volume() if volume_steps else nullcontext() as guard):
         try:
             samples = playback(player, pool, seconds, compare=compare, readings=readings,
                                trace=trace, stop=stop, windows=windows, headroom=headroom,
-                               volume_steps=volume_steps, hold=hold, mic_pool=mic_pool)
+                               guard=guard, hold=hold, mic_pool=mic_pool)
             player.stdin.close()
             require(player.wait(timeout=3) == 0, "Playback failed")
+        except BrokenPipeError as error:
+            if guard and guard.error is not None:
+                raise guard.error from error
+            raise
         finally:
             stop.set()
+            if guard:
+                guard.done.set()
             if player.poll() is None:
                 player.kill()
                 player.wait()
@@ -738,8 +888,7 @@ if __name__ == "__main__":
                       help="Measure the stereo input sweep with microphones at the selected existing level")
     args = parser.parse_args()
     if args.volume_steps:
-        with temporary_volume():
-            run(4 * len(VOLUME_PHASES), volume_steps=True)
+        run(4 * len(VOLUME_PHASES), volume_steps=True)
         sys.exit(0)
     if args.prepare or args.silence or args.reprepare:
         probe_startup(silence_ms=2000 if args.reprepare else args.silence, reprepare=args.reprepare)
