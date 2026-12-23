@@ -70,6 +70,32 @@ def pack_words(words):
     return b"".join(packed[i:i+4][::-1] for i in range(0, len(packed), 4))
 
 
+def control(name, offset, flags, memory=5, kind=4, length=4):
+    def field(text, width=1):
+        data = len(text).to_bytes(width, "little") + text
+        return data + bytes(-len(data) % 4)
+
+    body = (field(name) + field(b"test." + name) + field(b"description", 2)
+            + struct.pack("<HHI", kind, flags, length))
+    return struct.pack("<HHI", offset, memory, len(body)) + body
+
+
+def descriptor(*extra):
+    records = [control(name, offset, flags) for name, offset, flags in (
+        (b"CSPL_ENABLE", 0, 3), (b"CSPL_STATE", 2, 5), (b"CSPL_ERRORNO", 3, 5),
+        (b"CSPL_TEMPERATURE", 4, 5), (b"CAL_AMBIENT", 7, 3), (b"CAL_R_SELECTED", 10, 7),
+        (b"CAL_SET_STATUS", 11, 7), (b"DIAG_F0", 12, 7), (b"DIAG_Z_LOW_DIFF", 13, 7),
+        (b"DIAG_F0_STATUS", 14, 7), (b"RTLOG_STATE", 16, 7),
+        (b"BDLOG_MAX_TEMP", 66, 7), (b"BDLOG_MAX_EXC", 67, 7),
+        (b"BDLOG_OVER_TEMP_COUNT", 68, 7), (b"BDLOG_OVER_EXC_COUNT", 69, 7),
+        (b"BDLOG_ABNORMAL_MUTE", 70, 7), (b"BDLOG_VMON_LOW_FLAG", 71, 7),
+        (b"REDUCE_POWER", 72, 3), (b"ATTENUATION", 74, 3), (b"SPK_OUTPUT_POWER", 75, 5))]
+    records.extend(extra)
+    data = (struct.pack("<I", 0xcd) + b"\x04CSPL\0\0\0" + bytes(4)
+            + struct.pack("<I", len(records)) + b"".join(records))
+    return struct.pack("<II", 0xf2000000, len(data)) + data
+
+
 def program(prot):
     sizes = (0x5a4, 0x7fc) if prot else (0x524, 0x7f8)
     header = struct.pack("<4sIHHII", b"WMFW", 40, 0x300, 0x304, *sizes) + bytes(20)
@@ -80,6 +106,8 @@ def program(prot):
 
     layout = block(0, [0, 0, 0, 0x400a4, 0x1b00, 0, 0, 0, 0, 2,
                        0xcd, 0x1d2f00, 0x94, 0x4e, 0, 0])
+    if prot:
+        layout += descriptor()
     first = block(0x94, [1, 0, 0, 0, 0x50102, 0, 0, 23])
     last = block(0xd4, [0, 0, 0xabcdef, 0, 0, 0, 0, 1, 0, 0, 0x7fffff, 0x123456])
     return header, layout, first, last, block
@@ -135,6 +163,31 @@ def fixture(name):
 
 
 class SpeakerProfiles(unittest.TestCase):
+    def test_control_metadata_independent_of_initial_values(self):
+        image = b"".join(program(True)[:4])
+        meta = descriptor()
+        base = image.replace(meta, b"")
+        self.assertEqual(protection_defaults(base + descriptor(
+            control(b"YM", 0, 3, memory=6), control(b"buffer", 20, 5, length=120))),
+            protection_defaults(image))
+        name = b"CSPL_TEMPERATURE"
+        temp = control(name, 4, 5)
+        for bad in (b"", meta * 2, meta[:-1], meta + b"x",
+                    meta.replace(b"CSPL", b"Cspl", 1),
+                    meta.replace(b"SPK_OUTPUT_POWER", b"SPK_OUTPUT_OTHER"),
+                    meta.replace(b"\x10CSPL_TEMPERATURE", b"\xffCSPL_TEMPERATURE"),
+                    meta.replace(b"\x0b\0description", b"\xff\xffdescription", 1),
+                    descriptor(control(name, 55, 5)), descriptor(control(b"alias", 3, 5)),
+                    descriptor(control(b"buffer", 18, 5, length=200)),
+                    descriptor(control(b"buffer", 18, 5, length=3)),
+                    descriptor(control(b"buffer", 0x510, 5))):
+            with self.assertRaises(ValueError):
+                protection_defaults(base + bad)
+        for changed in (control(name, 5, 5), control(name, 4, 3), control(name, 4, 5, memory=6),
+                        control(name, 4, 5, kind=5), control(name, 4, 5, length=8)):
+            with self.assertRaisesRegex(ValueError, "Unexpected CSPL control layout"):
+                protection_defaults(image.replace(temp, changed))
+
     def test_packed_protection_defaults(self):
         header, layout, first, last, block = program(True)
         image = header + layout + first + last

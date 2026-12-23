@@ -13,6 +13,19 @@ VMON_MV_PER_COUNT = VMON_MV / 32768
 IMON_MA_PER_COUNT = IMON_MA / 32768
 YM_BASE = 0x4e
 CSPL_VERSION = 0x1d2f00
+XM_BASE = 0x94
+# Sony CSPL algorithm (0xcd), word offsets and WMFW access flags.
+# Readable = 1, writable = 2, volatile = 4. Linux restricts writes separately.
+CSPL_CONTROLS = {
+    "CSPL_ENABLE": (0, 3), "CSPL_STATE": (2, 5), "CSPL_ERRORNO": (3, 5),
+    "CSPL_TEMPERATURE": (4, 5), "CAL_AMBIENT": (7, 3), "CAL_R_SELECTED": (10, 7),
+    "CAL_SET_STATUS": (11, 7), "DIAG_F0": (12, 7), "DIAG_Z_LOW_DIFF": (13, 7),
+    "DIAG_F0_STATUS": (14, 7), "RTLOG_STATE": (0x10, 7),
+    "BDLOG_MAX_TEMP": (0x42, 7), "BDLOG_MAX_EXC": (0x43, 7),
+    "BDLOG_OVER_TEMP_COUNT": (0x44, 7), "BDLOG_OVER_EXC_COUNT": (0x45, 7),
+    "BDLOG_ABNORMAL_MUTE": (0x46, 7), "BDLOG_VMON_LOW_FLAG": (0x47, 7),
+    "REDUCE_POWER": (0x48, 3), "ATTENUATION": (0x4a, 3), "SPK_OUTPUT_POWER": (0x4b, 5),
+}
 SPEAKER_ACDB = "etc/acdbdata/Sony_sagami_Speaker_cal.acdb"
 
 
@@ -119,6 +132,60 @@ def check_tuning(blob, name, side, mode):
         raise ValueError(f"Wrong speaker tuning metadata: {name}")
 
 
+def wmfw_string(data, pos, width):
+    """Read one length-prefixed, four-byte-aligned WMFW v3 string."""
+    start = pos + width
+    size = int.from_bytes(data[pos:start], "little")
+    end = (start + size + 3) & ~3
+    if end > len(data):
+        raise ValueError("Short WMFW descriptor string")
+    return data[start:start+size], end
+
+
+def check_cspl_controls(data):
+    """Validate the firmware's named controls independently of initial XM data."""
+    name, pos = wmfw_string(data, 4, 1)
+    _, pos = wmfw_string(data, pos, 2)
+    if name != b"CSPL" or pos + 4 > len(data):
+        raise ValueError("Unexpected CSPL algorithm descriptor")
+    count, = struct.unpack_from("<I", data, pos)
+    pos += 4
+    seen = set()
+    occupied = set()
+    for _ in range(count):
+        if pos + 8 > len(data):
+            raise ValueError("Short CSPL control header")
+        offset, memory, size = struct.unpack_from("<HHI", data, pos)
+        pos += 8
+        if size > len(data) - pos:
+            raise ValueError("Short CSPL control body")
+        body = data[pos:pos+size]
+        pos += size
+        label, cursor = wmfw_string(body, 0, 1)
+        _, cursor = wmfw_string(body, cursor, 1)
+        _, cursor = wmfw_string(body, cursor, 2)
+        if cursor + 8 != size:
+            raise ValueError("Invalid CSPL control footer")
+        kind, flags, length = struct.unpack_from("<HHI", body, cursor)
+        key = label.decode("ascii")
+        if not key or "\0" in key or key in seen:
+            raise ValueError("Invalid or duplicate CSPL control name")
+        seen.add(key)
+        if memory == 5:  # WMFW_ADSP2_XM, one 24-bit word per four bytes
+            end = offset + length // 4
+            if not length or length % 4 or XM_BASE + end > 0x5a4:
+                raise ValueError("Invalid CSPL XM control range")
+            words = range(offset, end)
+            if not occupied.isdisjoint(words):
+                raise ValueError("Overlapping CSPL XM controls")
+            occupied.update(words)
+        if key in CSPL_CONTROLS and ((offset, flags) != CSPL_CONTROLS[key]
+                                     or (memory, kind, length) != (5, 4, 4)):
+            raise ValueError(f"Unexpected CSPL control layout: {key}")
+    if pos != len(data) or not seen.issuperset(CSPL_CONTROLS):
+        raise ValueError("Incomplete or trailing CSPL control data")
+
+
 def program_memory(blob, protection):
     """Check the HALO algorithm layout before interpreting either memory."""
     if (blob[:8] != b"WMFW\x28\0\0\0" or blob[10:12] != b"\x04\x03"
@@ -129,6 +196,7 @@ def program_memory(blob, protection):
         raise ValueError("Unexpected DSP memory sizes")
     pos = 40
     xm = {}
+    found_cspl = False
     while pos < len(blob):
         if len(blob) - pos < 8:
             raise ValueError("Short WMFW region header")
@@ -147,25 +215,34 @@ def program_memory(blob, protection):
                 if index in xm:
                     raise ValueError("Overlapping XM")
                 xm[index] = word
+        elif kind == 0xf2 and protection:  # WMFW_ALGORITHM_DATA
+            if offset or size < 4:
+                raise ValueError("Invalid WMFW algorithm descriptor")
+            if int.from_bytes(blob[pos:pos+4], "little") == 0xcd:
+                if found_cspl:
+                    raise ValueError("Duplicate CSPL algorithm descriptor")
+                check_cspl_controls(blob[pos:end])
+                found_cspl = True
         elif kind not in (0xff, 0x12, 0x10, 0xf2):
             raise ValueError("Unexpected WMFW region")
         pos = end
     # Match the codec's HALO and CSPL layout before naming any words.
     if ([xm.get(i) for i in (3, 4, 9, 10, 11, 12, 13)]
-            != [0x400a4, 0x1b00, 2, 0xcd, CSPL_VERSION, 0x94, YM_BASE]):
+            != [0x400a4, 0x1b00, 2, 0xcd, CSPL_VERSION, XM_BASE, YM_BASE]):
         raise ValueError("Unexpected XM layout")
+    if protection and not found_cspl:
+        raise ValueError("Missing CSPL algorithm descriptor")
     return xm
 
 
 def protection_defaults(blob):
     """Decode initial X memory before startup."""
     xm = program_memory(blob, True)
-    fields = {"CSPL_ENABLE": 0, "CSPL_TEMPERATURE": 4, "CAL_AMBIENT": 7,
-              "BDLOG_MAX_TEMP": 0x42, "BDLOG_VMON_LOW_FLAG": 0x47,
-              "ATTENUATION": 0x4a, "SPK_OUTPUT_POWER": 0x4b}
-    if any(0x94 + offset not in xm for offset in fields.values()):
+    fields = ("CSPL_ENABLE", "CSPL_TEMPERATURE", "CAL_AMBIENT", "BDLOG_MAX_TEMP",
+              "BDLOG_VMON_LOW_FLAG", "ATTENUATION", "SPK_OUTPUT_POWER")
+    if any(XM_BASE + CSPL_CONTROLS[name][0] not in xm for name in fields):
         raise ValueError("Missing protection XM defaults")
-    return {name: xm[0x94 + offset] for name, offset in fields.items()}
+    return {name: xm[XM_BASE + CSPL_CONTROLS[name][0]] for name in fields}
 
 
 def check_profiles(read):
@@ -299,6 +376,7 @@ def inspect_vendor(vendor, *, acdb=False):
     if acdb:
         report_acdb(read(SPEAKER_ACDB))
     print("Both CS35L41B profile pairs match the expected layout and monitor coefficients.")
+    print(f"Verified {len(CSPL_CONTROLS)} CSPL controls, including volatile temperature and power.")
     print(f"Sony SD1 nominal ranges: VMON {VMON_MV} mV, IMON {IMON_MA} mA at full scale.")
     print(f"S16 per count: {VMON_MV_PER_COUNT:.9f} mV, {IMON_MA_PER_COUNT:.9f} mA.")
     print("Speaker power limits remain unverified.")

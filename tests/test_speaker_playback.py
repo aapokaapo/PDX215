@@ -231,6 +231,28 @@ class TestSpeakerPlayback(unittest.TestCase):
         with redirect_stdout(StringIO()), self.assertRaisesRegex(RuntimeError, "timing"):
             probe.report_trace(trace, windows[:-1])
 
+    def test_trace_single_count_changes(self):
+        windows = [(i * 4, i * 4 + 2) for i in range(len(probe.PHASES))]
+        trace = []
+        for i, (start, end) in enumerate(windows):
+            for n in range(6):
+                left = {"CSPL_TEMPERATURE": 327704 + (n % 2),
+                        "SPK_OUTPUT_POWER": int(i == 1 and n == 4)}
+                right = {"CSPL_TEMPERATURE": 327680 - (i == 2 and n == 2),
+                         "BDLOG_MAX_TEMP": 327680 + (i >= 3)}
+                pair = {side: (1, *(data.get(f, 0) for f in probe.TRACE_FIELDS))
+                        for side, data in (("L", left), ("R", right))}
+                trace.append((start + .2 * (n + 1), pair))
+        with redirect_stdout(StringIO()) as result:
+            probe.report_trace(trace, windows)
+        lines = result.getvalue().splitlines()
+        for line in ("1 left L SPK_OUTPUT_POWER 0 1 outside 1/6",
+                     "1 left R SPK_OUTPUT_POWER 0 0 outside 0/6",
+                     "2 right R CSPL_TEMPERATURE 327679 327680 outside 1/6",
+                     "3 stereo L CSPL_TEMPERATURE 327704 327705 outside 0/6",
+                     "4 quiet R BDLOG_MAX_TEMP 327681 327681 outside 6/6"):
+            self.assertIn(line, lines)
+
     @patch.object(probe, "dsp_words")
     def test_trace_fails_closed(self, words):
         trace = []
@@ -281,7 +303,8 @@ class TestSpeakerPlayback(unittest.TestCase):
         lib.snd_ctl_elem_value_get_byte.side_effect = lambda value, i: (0, 5, 0, 22)[i]
         with status.dsp_words() as read:
             self.assertEqual(read("field"), 327702)
-            self.assertEqual(read("second"), 327702)
+            lib.snd_ctl_elem_value_get_byte.side_effect = lambda value, i: (0, 5, 0, 23)[i]
+            self.assertEqual(read("second"), 327703)
         lib.snd_ctl_open.assert_called_once()
         self.assertEqual(lib.snd_ctl_open.call_args.args[1:], (b"hw:XperiaPDX215", 4))
         lib.snd_ctl_close.assert_called_once()

@@ -118,8 +118,10 @@ def report_trace(trace, windows=None):
         return
     require(len(windows) == len(PHASES), "Incomplete phase timing")
     print("Host feed windows, BDLOG_VMON_LOW_FLAG nonzero / readings")
+    print("Raw ranges and samples outside each channel's initial quiet range")
     flag = 1 + TRACE_FIELDS.index(VMON_FLAG)
-    for phase, (start, end) in zip(PHASES, windows, strict=True):
+    baseline = {}
+    for index, (phase, (start, end)) in enumerate(zip(PHASES, windows, strict=True)):
         # A trace read takes <100 ms. Exclude reads spanning either
         # boundary. These are host observations, not DAC timestamps.
         pairs = [pair for t, pair in trace if start + 0.1 < t < end]
@@ -127,7 +129,15 @@ def report_trace(trace, windows=None):
         for side in "LR":
             count = sum(pair[side][flag] != 0 for pair in pairs)
             print(phase, side, f"{count}/{len(pairs)}")
+            for name in ("CSPL_TEMPERATURE", "BDLOG_MAX_TEMP", "SPK_OUTPUT_POWER"):
+                field = 1 + TRACE_FIELDS.index(name)
+                values = [pair[side][field] for pair in pairs]
+                limits = min(values), max(values)
+                low, high = baseline.setdefault((side, name), limits)
+                outside = sum(v < low or v > high for v in values)
+                print(index, phase, side, name, *limits, "outside", f"{outside}/{len(values)}")
     print("The low-voltage flag alone cannot establish a fault or validate temperature.")
+    print("Unchanged samples do not rule out changes below DSP resolution or between reads.")
 
 
 def check_mics():

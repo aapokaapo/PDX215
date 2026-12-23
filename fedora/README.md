@@ -133,8 +133,11 @@ The directory must contain `firmware/{L,R}-cs35l41-dsp1-spk-{prot,cali}.{wmfw,bi
 with all eight combinations present as regular files. Keep them outside
 Git. The check reads the DSP program headers, both algorithm tables,
 channel labels, memory offsets and selected coefficients. It checks
-both channel payloads even when the file names look correct. It leaves
-the files untouched and requires no device or TA data.
+both channel payloads even when the file names look correct. It also
+matches 20 named CSPL controls against the protection program's own
+descriptors, including their word offsets, sizes and access flags.
+This catches layout changes even if the initial values still match.
+The check leaves the files untouched and requires no device or TA data.
 
 The report uses the Sony nominal SD1 ranges, consistent with the
 [CS35L41 reference definitions](https://github.com/LineageOS/android_kernel_samsung_sm8250/blob/9ac73d6d2540da4708564b26e6e8a800136523e4/include/linux/mfd/cs35l41/calibration.h#L49-L55).
@@ -350,9 +353,9 @@ not identify the cause by itself.
 On the test handset, both peak values persisted through the final
 silence. They cannot indicate whether audio is currently playing.
 Temperature readings were constant within each run and the power
-field remained zero. Keep the gain cap in place. The test checks DSP
-responses. Use the separate microphone check below for relative acoustic
-levels. Coil temperature remains unverified.
+field remained zero. Keep the mixer at the test setting of 20.
+Use the separate microphone check below for relative acoustic levels.
+Coil temperature remains unverified.
 
 ### Sampling the protection DSPs more often
 
@@ -374,6 +377,15 @@ counts. For each phase it also counts nonzero voltage monitor flags
 per channel during the second half of the host feed. The test excludes
 boundary reads and requires at least five pairs per window. Playback
 buffering and sequential reads limit timing precision.
+
+For each channel, the first quiet window defines a separate minimum and
+maximum for each temperature and power word. The numbered rows show the
+raw range for each window and how many samples fell outside that initial
+range. Window 0 is the baseline and window 4 is the final silence.
+A change of one count beyond either boundary is visible. A zero count of
+departures can still hide changes below the DSP's resolution or between
+reads. The Sony descriptors do not specify a conversion to watts or
+degrees Celsius.
 
 On one XQ-BC52, both channels reported `BDLOG_VMON_LOW_FLAG=1` in all
 204 pairs, even as the excursion peaks rose in order. The temperature
