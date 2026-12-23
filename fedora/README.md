@@ -106,6 +106,20 @@ alsaucm -c hw:XperiaPDX215 set _verb HiFi get CapturePCM/Mic
 The installer does not start a recorder. The profile keeps internal
 speakers disabled while amplifier protection and calibration are under test.
 
+The [pinned kernel](../boot/kernel.commit) monitors both CS35L41 amplifiers.
+An unreadable interrupt state or a hardware protection event can block
+the affected codec until it is probed again. Inspect the shared interrupt
+and kernel log without enabling speaker playback.
+
+```sh
+grep -i cs35l41 /proc/interrupts
+sudo journalctl -k -b --grep='cs35l41|Speaker protection|Stereo protection'
+```
+
+An idle interrupt counter alone cannot confirm that protection works.
+Keep the original fault messages when reporting a problem. Leave the
+speaker mixer and calibration controls untouched.
+
 ## Recovery and memory
 
 The phone command line requests a reboot ten seconds after a panic.

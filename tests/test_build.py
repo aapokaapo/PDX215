@@ -43,6 +43,16 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(devices, {'Mic', 'Headset', 'Headphones'})
         self.assertIn('CaptureFrontend "MultiMedia2"', config)
         self.assertIn('PlaybackPCM "hw:${CardId},0"', config)
+        # A wired route must never program the two CS35L41 codecs or
+        # connect the senary speaker backend, even during teardown.
+        for text in ((directory/profile).read_text(), config):
+            for line in text.splitlines():
+                line = line.strip()
+                if line.startswith('cset'):
+                    self.assertRegex(line, r"""^cset\s+"name='(?:HPH[LR] Volume'|RX_CODEC_DMA_RX_0 """
+                                     r"""Audio Mixer MultiMedia1'|TX[ _]|\$\{var:CaptureFrontend\} Mixer TX_CODEC_DMA_)""")
+                if line.startswith('Include.'):
+                    self.assertRegex(line, r'\.File "/codecs/(?:qcom-lpass/rx-macro|wcd938x)/Headphone')
 
     def test_early_firmware(self):
         with tempfile.TemporaryDirectory() as d:
