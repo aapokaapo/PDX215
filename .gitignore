@@ -10,6 +10,7 @@ __pycache__/
 *.mbn
 *.bin
 *.wmfw
+*.acdb
 *.ko
 *.dtb
 *.dtbo

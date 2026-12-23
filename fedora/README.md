@@ -144,6 +144,33 @@ to the matching monitor streams. Microphone samples and DSP logger
 words use other scales. The check cannot authenticate the files or
 establish safe speaker power. It does not install firmware or enable playback.
 
+#### Comparing Android playback gains
+
+If the same vendor tree also contains
+`etc/acdbdata/Sony_sagami_Speaker_cal.acdb`, include the audio calibration
+database in the offline check.
+
+```sh
+python3 -B fedora/tests/speaker_profiles.py --acdb /path/to/vendor
+```
+
+The report lists the audio front end modules for stereo device 15 and
+the master gain values in database index order. The stock
+`etc/audio/sku_lahaina/audio_io_policy.conf` maps Android output types
+to the following application IDs on the tested release.
+
+| Application ID | Output | Master gain at indices 0 through 15 |
+|---|---|---|
+| 69936 | Deep buffer, direct PCM 16, compressed offload 16 | 0 dB through index 3, then roughly 2 dB less per step to −24 dB |
+| 69937 | Primary | 0 dB throughout |
+| 69940 | Direct PCM 24, compressed offload 24 | Same curve as 69936 |
+
+These are static parameters for a single Android DSP stage. The checker
+interprets parameter 0x10bff as a linear Q13 gain. The database indices
+do not map directly to Fedora volume levels. The table cannot establish
+the active Android gain, amplifier output power or a new playback ceiling.
+Keep the database local.
+
 #### Selecting the speaker route
 
 On a provisioned phone, close playback clients and disconnect headphones

@@ -8,7 +8,61 @@ import struct
 import tempfile
 import unittest
 
-from fedora.tests.speaker_profiles import check_profiles, inspect_vendor, protection_defaults
+from fedora.tests.speaker_profiles import (SPEAKER_ACDB, check_profiles, inspect_vendor,
+                                           protection_defaults, speaker_acdb)
+
+
+def acdb_fixture(**changes):
+    pool = bytearray()
+
+    def store(data):
+        offset = len(pool)
+        pool.extend(struct.pack("<I", len(data)) + data)
+        return offset
+
+    def table(*rows):
+        return struct.pack("<I", len(rows)) + b"".join(struct.pack("<" + "I"*len(row), *row)
+                                                     for row in rows)
+
+    device = store("SPKR_PHONE_SPKR_STEREO".encode("utf-16le"))
+    mute = store(bytes(4))
+    high = store(struct.pack("<I", 8192))
+    low = store(struct.pack("<I", 4096))
+    defs = table((0x10010bfe, 0, 0x10c01), (0x10010bfe, 0, 0x10bff))
+    first = table((mute,), (high,))
+    rows = [(15, app, index, 0, 0 if index < 8 else len(first))
+            for app in (69936, 69937, 69940) for index in reversed(range(16))]
+    chunks = {"DATAPOOL": bytes(pool), "DPROPLUT": table((15, 0x113b8, device)),
+              "AFEILUT0": table(), "AFE LUT0": table((11, 15, 0, 0)),
+              "AFE CDFT": table((0x10202, 0x10203)), "AFE CDOT": table((mute,)),
+              "AVIICDFT": defs, "AVIICDOT": first + table((mute,), (low,)),
+              "AVIILUT0": table(*rows)}
+    chunks.update(changes)
+    body = b"".join(struct.pack("<8sI", name.encode(), len(data)) + data
+                    for name, data in chunks.items())
+    return struct.pack("<8s8x4s4xII", b"QCMSNDDB", b"AVDB", len(body), len(body)) + body
+
+
+class SpeakerDatabase(unittest.TestCase):
+    def test_gain_rows_follow_database_index(self):
+        modules, gains = speaker_acdb(acdb_fixture())
+        self.assertEqual(modules, [0x10202])
+        self.assertEqual(gains, {app: [8192]*8 + [4096]*8 for app in (69936, 69937, 69940)})
+
+    def test_reject_broken_tables(self):
+        blob = acdb_fixture()
+        row = struct.pack("<5I", 15, 69936, 15, 0, 12)
+        self.assertIn(row, blob)
+        for bad in (blob[:-1], blob.replace(b"AVII", b"BAD!"),
+                    blob.replace(b"AVIICDOT", b"AVIICDFT"),
+                    blob.replace(row, struct.pack("<5I", 15, 69936, 14, 0, 12)),
+                    blob.replace(row, struct.pack("<5I", 15, 69936, 15, 0, 4)),
+                    blob.replace(row, struct.pack("<5I", 15, 69936, 15, 0, 0xffffffff)),
+                    acdb_fixture(AVIILUT0=bytes(4)), acdb_fixture(AVIICDFT=bytes(4)),
+                    acdb_fixture(AVIICDOT=b"\xff"*4), acdb_fixture(DATAPOOL=b"x"),
+                    acdb_fixture(DPROPLUT=bytes(4)), acdb_fixture(AFEILUT0=bytes(8))):
+            with self.assertRaises(ValueError):
+                speaker_acdb(bad)
 
 
 def pack_words(words):
@@ -184,6 +238,14 @@ class SpeakerProfiles(unittest.TestCase):
             self.assertIn("VMON 12300 mV, IMON 2100 mA", output.getvalue())
             self.assertIn("0.375366211 mV, 0.064086914 mA", output.getvalue())
             self.assertIn("Speaker power limits remain unverified", output.getvalue())
+            with self.assertRaises(ValueError):
+                inspect_vendor(root, acdb=True)
+            db = root / SPEAKER_ACDB
+            db.parent.mkdir(parents=True)
+            db.write_bytes(acdb_fixture())
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                inspect_vendor(root, acdb=True)
+            self.assertIn("69936 " + "0.0 " * 8 + "-6.0", output.getvalue())
             path = root / "firmware/L-cs35l41-dsp1-spk-cali.wmfw"
             path.unlink()
             with self.assertRaises(ValueError):

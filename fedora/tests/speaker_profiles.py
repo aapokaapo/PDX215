@@ -2,6 +2,7 @@
 """Inspect local XQ-BC52 speaker firmware offline. Never access a mixer or TA."""
 import argparse
 import json
+import math
 from pathlib import Path
 import struct
 
@@ -12,6 +13,7 @@ VMON_MV_PER_COUNT = VMON_MV / 32768
 IMON_MA_PER_COUNT = IMON_MA / 32768
 YM_BASE = 0x4e
 CSPL_VERSION = 0x1d2f00
+SPEAKER_ACDB = "etc/acdbdata/Sony_sagami_Speaker_cal.acdb"
 
 
 def packed_words(data):
@@ -190,14 +192,112 @@ def check_profiles(read):
     return protection
 
 
-def inspect_vendor(vendor):
+def acdb_records(data, width):
+    """Map byte offsets to counted records, rejecting pointers into a record."""
+    records = {}
+    offset = 0
+    while offset < len(data):
+        if len(data) - offset < 4:
+            raise ValueError("Truncated ACDB count")
+        count, = struct.unpack_from("<I", data, offset)
+        end = offset + 4 + count * width
+        if end > len(data):
+            raise ValueError("Truncated ACDB record")
+        records[offset] = data[offset+4:end]
+        offset = end
+    return records
+
+
+def speaker_acdb(blob):
+    """Read the Sagami stereo volume table and list its AFE module IDs."""
+    size = len(blob) - 32
+    if not 0 < size <= 1024 * 1024 or blob[:32] != struct.pack(
+            "<8s8x4s4xII", b"QCMSNDDB", b"AVDB", size, size):
+        raise ValueError("Unexpected ACDB header")
+    chunks = {}
+    pos = 32
+    while pos < len(blob):
+        if len(blob) - pos < 12:
+            raise ValueError("Truncated ACDB chunk header")
+        tag, length = struct.unpack_from("<8sI", blob, pos)
+        pos += 12
+        if tag in chunks or pos + length > len(blob):
+            raise ValueError("Duplicate or truncated ACDB chunk")
+        chunks[tag] = blob[pos:pos+length]
+        pos += length
+
+    def lookup(tag, fmt):
+        rows = acdb_records(chunks[tag], struct.calcsize(fmt))
+        if len(rows) != 1:
+            raise ValueError("Expected one ACDB lookup table")
+        return struct.iter_unpack(fmt, rows[0])
+
+    def parameters(prefix, fmt, keys):
+        definitions = acdb_records(chunks[prefix+b"CDFT"], struct.calcsize(fmt))
+        offsets = acdb_records(chunks[prefix+b"CDOT"], 4)
+        for *key, df, do in lookup(prefix+b"LUT0", "<" + "I" * (keys + 2)):
+            ids = struct.iter_unpack(fmt, definitions[df])
+            refs = struct.iter_unpack("<I", offsets[do])
+            values = {}
+            for param, (ref,) in zip(ids, refs, strict=True):
+                if param in values:
+                    raise ValueError("Duplicate ACDB parameter")
+                values[param] = pool[ref]
+            yield key, values
+
+    try:
+        pool = acdb_records(chunks[b"DATAPOOL"], 1)
+        names = [pool[ref] for device, prop, ref in lookup(b"DPROPLUT", "<III")
+                 if device == 15 and prop == 0x113b8]
+        if names != ["SPKR_PHONE_SPKR_STEREO".encode("utf-16le")]:
+            raise ValueError("Wrong ACDB stereo device")
+        if chunks[b"AFEILUT0"] != bytes(4):
+            raise ValueError("Unexpected additional AFE routes")
+        routes = [sorted({module for module, _ in values})
+                  for (_, rx), values in parameters(b"AFE ", "<II", 2) if rx == 15]
+        if len(routes) != 1 or not routes[0]:
+            raise ValueError("Expected one AFE route to device 15")
+        # Instance-aware AVII table. Use the complete Sony module ID.
+        gains = {app: [None] * 16 for app in (69936, 69937, 69940)}
+        for (device, app, index), values in parameters(b"AVII", "<III", 3):
+            if device != 15:
+                continue
+            levels = gains[app]
+            if index >= len(levels) or levels[index] is not None:
+                raise ValueError("Unexpected ACDB volume index")
+            if values[0x10010bfe, 0, 0x10c01] != bytes(4):
+                raise ValueError("Unexpected ACDB mute control")
+            value = values[0x10010bfe, 0, 0x10bff]
+            if len(value) != 4 or value[2:] != bytes(2):
+                raise ValueError("Invalid ACDB master gain")
+            levels[index] = int.from_bytes(value[:2], "little")
+        if any(None in levels for levels in gains.values()):
+            raise ValueError("Incomplete stereo volume table")
+    except KeyError as exc:
+        raise ValueError(f"Unknown ACDB table, offset or parameter: {exc}") from exc
+    return routes[0], gains
+
+
+def report_acdb(blob):
+    modules, gains = speaker_acdb(blob)
+    print("Stereo device 15, AFE modules:", *(hex(module) for module in modules))
+    print("Sony AVII master gain in dB by database index 0..15 (Q13 interpretation)")
+    for app, levels in gains.items():
+        print(app, *("mute" if not gain else f"{20 * math.log10(gain / 8192):.1f}" for gain in levels))
+    print("These are Android DSP parameters. They do not measure electrical power.")
+
+
+def inspect_vendor(vendor, *, acdb=False):
     def read(name):
         path = vendor / name
-        if not path.is_file() or path.is_symlink() or path.stat().st_size > 65536:
+        limit = 1024 * 1024 if name == SPEAKER_ACDB else 65536
+        if not path.is_file() or path.is_symlink() or path.stat().st_size > limit:
             raise ValueError(f"Expected a local Sony firmware file: {name}")
         return path.read_bytes()
 
     check_profiles(read)
+    if acdb:
+        report_acdb(read(SPEAKER_ACDB))
     print("Both CS35L41B profile pairs match the expected layout and monitor coefficients.")
     print(f"Sony SD1 nominal ranges: VMON {VMON_MV} mV, IMON {IMON_MA} mA at full scale.")
     print(f"S16 per count: {VMON_MV_PER_COUNT:.9f} mV, {IMON_MA_PER_COUNT:.9f} mA.")
@@ -207,7 +307,9 @@ def inspect_vendor(vendor):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("vendor", type=Path, help="Local vendor directory containing firmware/")
+    parser.add_argument("--acdb", action="store_true", help="Inspect the optional Sagami speaker ACDB")
+    args = parser.parse_args()
     try:
-        inspect_vendor(parser.parse_args().vendor)
+        inspect_vendor(args.vendor, acdb=args.acdb)
     except (OSError, ValueError, RecursionError) as exc:
         parser.error(str(exc))
