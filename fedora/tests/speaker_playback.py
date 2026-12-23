@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Opt-in stereo playback checks for a provisioned PDX215."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, suppress
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext, suppress
 import ctypes as ct
 import math
+import multiprocessing
 from pathlib import Path
 import re
 import resource
@@ -204,7 +205,7 @@ def report_levels(readings, samples):
 
 def tone(peak=4096, *, hold=False):
     require(peak == 2048 or peak in INPUT_PEAKS, "Unexpected input peak")
-    require(not hold or peak == 4096, "Unexpected sustained input peak")
+    require(not hold or peak in (2048, 4096), "Unexpected sustained input peak")
     # One continuous phase. Two 50 ms fades keep its sum of squared
     # samples below four ordinary bursts with 10 ms fades each.
     frames, fade = (4 * RATE, RATE // 20) if hold else (RATE, RATE // 100)
@@ -267,6 +268,72 @@ def step_sample(previous, old, target):
     return sample(previous, target)
 
 
+class StepGuard:
+    """Reject departures from silence, without assuming DSP units."""
+
+    fields = ("CSPL_TEMPERATURE", "BDLOG_MAX_TEMP", "SPK_OUTPUT_POWER")
+
+    def __init__(self):
+        self.baseline = {}
+        self.previous = None
+        self.last = None
+        self.count = 0
+        self.max_gap = 0
+
+    def check(self, pair):
+        for side in "LR":
+            for name in self.fields:
+                value = pair[side][1 + METRICS.index(name)]
+                if not self.previous:
+                    # The stock profile reports positive temperature words
+                    # and zero power in settled silence. Never learn a load.
+                    require(value == 0 if name == "SPK_OUTPUT_POWER" else value > 0,
+                            f"{side} unexpected quiet {name} {value}")
+                    self.baseline[side, name] = value
+                initial = self.baseline[side, name]
+                require(value == initial, f"{side} {name} changed from {initial} to {value}")
+
+    def poll(self, word):
+        start = time.monotonic()
+        pair = read_pair(word, self.previous, METRICS)
+        end = time.monotonic()
+        require(end - start < 0.1, f"Slow volume guard read ({(end-start)*1000:.1f} ms)")
+        if self.last is not None:
+            self.max_gap = max(self.max_gap, end - self.last)
+            require(self.max_gap < 0.35, "Stale volume guard")
+        self.check(pair)
+        self.last = end
+        self.previous = pair
+        self.count += 1
+        if self.count == 1:
+            for side in "LR":
+                print("Quiet raw", side, *(f"{k}={self.baseline[side, k]}" for k in self.fields),
+                      flush=True)
+
+    def start(self, pool, stop, player):
+        with dsp_words() as word:
+            self.poll(word)
+        self.worker = pool.submit(self.monitor, stop, player)
+
+    def monitor(self, stop, player):
+        # A pipe write can block while aplay waits for buffer space.
+        # Stop the PCM even if the feeder cannot check our future yet.
+        try:
+            with dsp_words() as word:
+                while not stop.wait(0.1):
+                    self.poll(word)
+        except Exception as exc:
+            print("Stopping playback:", exc, file=sys.stderr, flush=True)
+            player.kill()
+            raise
+
+    def require_live(self):
+        if self.worker.done():
+            self.worker.result()
+            raise RuntimeError("Volume guard stopped early")
+        require(time.monotonic() - self.last < 0.35, "Stale volume guard")
+
+
 def check_step(readings):
     """Check both microphones before authorizing another volume increase."""
     i = len(readings) - 1
@@ -287,13 +354,15 @@ def check_step(readings):
 
 
 def playback(player, pool, seconds, *, compare=False, readings=None, trace=None, stop=None,
-             windows=None, headroom=None, volume_steps=False, hold=False):
+             windows=None, headroom=None, volume_steps=False, hold=False, mic_pool=None):
     levels = readings is not None
     require(not (levels and compare), "Conflicting test modes")
     require(not hold or compare, "Sustained tones require comparison")
+    guard = StepGuard() if volume_steps else None
     if volume_steps:
-        require(levels and trace is None and headroom is None, "Conflicting volume test modes")
-        marker = tone(2048)
+        require(levels and trace is None and headroom is None and stop is not None,
+                "Volume steps require microphones and a stop event")
+        marker = tone(2048, hold=True)
         patterns = {n: marker for n in (20, 21, 22, 23)}
         patterns["quiet"] = [SILENCE] * 10
         sequence = VOLUME_PHASES
@@ -317,6 +386,12 @@ def playback(player, pool, seconds, *, compare=False, readings=None, trace=None,
         player.stdin.write(SILENCE)
     current = headroom or 20
     for index, phase in enumerate(["quiet", *phases]):
+        # Start in the initial quiet phase after PCM startup. Check again
+        # before queuing any mixer change, even at a phase boundary.
+        if guard and index == 1:
+            guard.start(pool, stop, player)
+        if guard and index:
+            guard.require_live()
         if index == 1 and trace is not None:
             require(compare and stop is not None, "Trace requires comparison")
             monitor = pool.submit(trace_dsp, stop, trace)
@@ -325,12 +400,17 @@ def playback(player, pool, seconds, *, compare=False, readings=None, trace=None,
             current = phase
         else:
             pending = pool.submit(sample, previous, current, index < 2)
-        recording = pool.submit(capture_levels) if levels and index and index % 2 == 0 else None
+        recording = None
+        if levels and index and index % 2 == 0:
+            recording = (mic_pool or pool).submit(capture_levels)
+        check_pending = guard is not None and index > 0
         start = time.monotonic()
         pattern = patterns[phase]
         # Each four-second phase spans two consecutive telemetry intervals.
         first = 20 if index and index % 2 == 0 else 0
         for block in range(20):
+            if guard and index and block:
+                guard.require_live()
             if monitor is not None:
                 if monitor.done():
                     monitor.result()
@@ -340,7 +420,10 @@ def playback(player, pool, seconds, *, compare=False, readings=None, trace=None,
                 else:
                     require(index == 1 and time.monotonic() - start < 0.5, "Missing DSP trace")
             if pending.done():
-                pending.result()
+                result = pending.result()
+                if check_pending:
+                    guard.check(result)
+                    check_pending = False
             elif time.monotonic() - start > 1.8:
                 raise RuntimeError("Slow telemetry")
             if recording and recording.done():
@@ -351,10 +434,16 @@ def playback(player, pool, seconds, *, compare=False, readings=None, trace=None,
             # Second half of each four-second phase, after queued audio.
             windows.append((start, time.monotonic()))
         previous = pending.result()
+        if check_pending:
+            guard.check(previous)
         samples.append(previous)
         if recording:
             require(recording.done(), "Slow microphone capture")
             readings.append(recording.result())
+            if guard:
+                guard.require_live()
+                print("Volume guard", phase, guard.count, "pairs, max gap",
+                      round(guard.max_gap * 1000, 1), "ms", flush=True)
             if volume_steps and len(readings) > 1:
                 check_step(readings)
             if headroom and phase:
@@ -366,6 +455,9 @@ def playback(player, pool, seconds, *, compare=False, readings=None, trace=None,
                     prior = INPUT_PEAKS[len(readings) - 2]
                     if phase > prior > 0 and INPUT_PEAKS[len(readings)] > phase:
                         require(marker > readings[-2][side][0], side + " response stopped increasing")
+    if guard:
+        stop.set()
+        guard.worker.result(timeout=1)
     if monitor is not None:
         stop.set()
         monitor.result(timeout=1)
@@ -583,12 +675,16 @@ def run(seconds, *, compare=False, levels=False, trace_mode=False, headroom=None
         check_mics()
     command = ["aplay", "--fatal-errors", "-q", "-D", f"hw:{CARD},0", "-t", "raw",
                "-c2", "-r48000", "-f", "S16_LE", "-d", str(seconds + 5)]
-    with ThreadPoolExecutor(max_workers=2 if levels or trace_mode else 1) as pool, subprocess.Popen(
-            command, stdin=subprocess.PIPE) as player:
+    # Keep microphone analysis off the DSP reader's Python interpreter.
+    # Only the marker amplitudes leave the child. Never fork a live PCM.
+    capture = (ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn"))
+               if volume_steps else nullcontext())
+    with capture as mic_pool, ThreadPoolExecutor(max_workers=2 if levels or trace_mode else 1) as pool, \
+            subprocess.Popen(command, stdin=subprocess.PIPE) as player:
         try:
             samples = playback(player, pool, seconds, compare=compare, readings=readings,
                                trace=trace, stop=stop, windows=windows, headroom=headroom,
-                               volume_steps=volume_steps, hold=hold)
+                               volume_steps=volume_steps, hold=hold, mic_pool=mic_pool)
             player.stdin.close()
             require(player.wait(timeout=3) == 0, "Playback failed")
         finally:

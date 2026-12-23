@@ -448,6 +448,18 @@ captures stay in memory. Each step should add about 2 dB. A weak signal,
 clipping, a missing increase or a deviation greater than 1.5 dB from the
 expected change stops the test. This measures relative response only.
 
+Each level uses one continuous four-second stereo signal with 50 ms
+fades. A separate process analyzes the microphone samples. A monitoring
+thread checks both DSPs independently of playback buffering. It stops
+playback if the temperature, maximum temperature or output power word
+changes from its initial quiet value on either side. It also stops on
+a protection fault, a stalled heartbeat, a read taking 100 ms or more,
+or a gap of 350 ms or more between completed reads.
+
+These are diagnostic stop conditions. The raw words have no verified
+conversion to degrees Celsius or watts on this firmware. Unchanged
+readings cannot establish thermal headroom or justify higher levels.
+
 The test restores level 20 after an error if the requested level is still
 21–23. A manual mute stays in effect. After a forced termination check
 the volume before using the speakers again.
