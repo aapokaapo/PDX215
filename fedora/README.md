@@ -241,13 +241,16 @@ of 64, within the panel's normal 32–2047 range. The dashboard brightness
 slider stays available during playback. Recovery keeps brightness keys.
 
 Use the shared ALSA control to set a level before or during playback.
-Zero mutes both speakers. Levels 1–20 span −84 to −46 dB in 2 dB steps.
-The kernel caps both channels at 20 while coil temperature and DSP
-limiting remain unverified. Keep the phone away from your ears.
+Zero mutes both speakers. Levels 1–43 span −84 to 0 dB in 2 dB steps.
+The driver defaults to 20 (−46 dB). Older kernels may stop at 20.
+**High levels are experimental.** Coil temperature and DSP limiting
+remain unverified. Keep the phone away from your ears and start quietly.
 
-Both channels start 12 dB below the selected level on start, resume or
-unmute. They reach 6 dB below after about 2.2 seconds and the selected
-level after another second. Increases during playback use 1/8 dB steps.
+On start, resume or unmute, both channels ramp to the lower of the
+selected level and 20. They start 12 dB below that point, reach 6 dB
+below after about 2.2 seconds and finish this stage one second later.
+Any remaining increase and live increases use 1/8 dB steps at least
+20 ms apart.
 Decreases and mute apply on the next check without a ramp.
 The requested value is separate from the raw digital volume readback,
 which returns to mute on stop. Leave both analog gain controls at zero.

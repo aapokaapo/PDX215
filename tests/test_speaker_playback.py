@@ -96,9 +96,24 @@ class TestSpeakerPlayback(unittest.TestCase):
             probe.audit_gains()
 
     @patch.object(probe, "read_control")
+    def test_unity_gain_encoding(self, read):
+        for level in (20, 21, 43, 44):
+            read.return_value = self.gain_response(probe.VOLUME, level).replace("max=20", "max=43")
+            if level == 44:
+                with self.assertRaises(RuntimeError):
+                    probe.gain_setting(probe.VOLUME, -86, 2, True)
+            else:
+                self.assertEqual(probe.gain_setting(probe.VOLUME, -86, 2, True),
+                                 (level, 43, -86 + 2 * level))
+        name = "L Analog PCM Volume"
+        read.return_value = self.gain_response(name, 0).replace("max=20", "max=43")
+        with self.assertRaises(RuntimeError):
+            probe.gain_setting(name, .5, 1, False)
+
+    @patch.object(probe, "read_control")
     def test_reject_changed_gain_encoding(self, read):
         response = self.gain_response(probe.VOLUME, 20)
-        for old, new in (("max=20", "max=43"), ("-86.00", "-84.00"), ("2.00dB", "1.00dB"),
+        for old, new in (("max=20", "max=44"), ("-86.00", "-84.00"), ("2.00dB", "1.00dB"),
                          ("mute=1", "mute=0"), ("values=20", "values=21"),
                          ("values=20", "values=20\n  : values=0"), ("Protected", "Unknown")):
             read.return_value = response.replace(old, new)

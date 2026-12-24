@@ -326,7 +326,7 @@ def locked_element(name):
                 lib.snd_ctl_elem_info_get_count(info) == 1 and
                 lib.snd_ctl_elem_info_is_readable(info) and lib.snd_ctl_elem_info_is_writable(info) and
                 (preload or (lib.snd_ctl_elem_info_get_min(info) == 0 and
-                             lib.snd_ctl_elem_info_get_max(info) == 20)),
+                             lib.snd_ctl_elem_info_get_max(info) in (20, 43))),
                 "Unexpected speaker mixer")
         lib.snd_ctl_elem_info_get_id(info, ident)
         lib.snd_ctl_elem_value_set_id(value, ident)
@@ -828,14 +828,15 @@ def gain_setting(name, minimum, step, mute):
     """Read the index and its entire dB scale from the same amixer response."""
     text = read_control(name)
     rows = [line.strip() for line in text.splitlines() if line.strip()]
-    require(len(rows) == 4 and rows[0].endswith(f",iface=MIXER,name='{name}'") and
-            re.fullmatch(r"; type=INTEGER,access=[a-zA-Z-]+,values=1,min=0,max=20,step=0", rows[1]) and
+    info = re.fullmatch(r"; type=INTEGER,access=[a-zA-Z-]+,values=1,min=0,max=(20|43),step=0",
+                        rows[1]) if len(rows) == 4 else None
+    require(info and (name == VOLUME or info[1] == "20") and rows[0].endswith(f",iface=MIXER,name='{name}'") and
             rows[3] == f"| dBscale-min={minimum:.2f}dB,step={step:.2f}dB,mute={int(mute)}",
             f"Unexpected gain range or scale for {name}")
     value = re.fullmatch(r": values=([0-9]+)", rows[2])
-    require(value and int(value[1]) <= 20, f"Unexpected gain index for {name}")
+    require(value and int(value[1]) <= int(info[1]), f"Unexpected gain index for {name}")
     index = int(value[1])
-    return index, None if mute and not index else minimum + step * index
+    return index, int(info[1]), None if mute and not index else minimum + step * index
 
 
 def audit_gains():
@@ -844,17 +845,17 @@ def audit_gains():
 
     check_idle()
     installed_tuning()
-    level, digital = gain_setting(VOLUME, -86, 2, True)
+    level, maximum, digital = gain_setting(VOLUME, -86, 2, True)
     results = []
     for side in "LR":
-        index, analog = gain_setting(side + " Analog PCM Volume", 0.5, 1, False)
+        index, _, analog = gain_setting(side + " Analog PCM Volume", 0.5, 1, False)
         require(index == 0, f"Unexpected {side} analog gain")
         results.append(f"{side} analog {analog:.1f} dB, protection profile {PROTECTION_GAIN_DB:.1f} dB, "
                        f"difference {analog - PROTECTION_GAIN_DB:+.1f} dB")
     check_idle()
     expect(VOLUME, str(level))
     target = "mute" if digital is None else f"{digital:.1f} dB"
-    print(f"Protected level {level}/20, playback target {target}, idle output muted")
+    print(f"Protected level {level}/{maximum}, playback target {target}, idle output muted")
     for result in results:
         print(result)
     print("Configured gains only. Limiting and coil temperature remain unverified.")

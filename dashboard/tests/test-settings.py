@@ -132,12 +132,11 @@ esac
         key(direction)
         assert int(volume.read_text())==target and int(level.read_text())==32
     maximum.write_text('43')
-    volume.write_text('43')
-    for target in [20,20]:
+    for target in [*range(21,44),43]:
         key('up')
         assert int(volume.read_text())==target and int(level.read_text())==32
     key('down')
-    assert int(volume.read_text())==19
+    assert int(volume.read_text())==42
     volume.write_text('0')
     key('down')
     assert int(volume.read_text())==0 and int(level.read_text())==32
