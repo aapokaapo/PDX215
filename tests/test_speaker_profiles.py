@@ -98,7 +98,7 @@ def descriptor(*extra):
     return struct.pack("<II", 0xf2000000, len(data)) + data
 
 
-def program(prot):
+def program(prot, change=None):
     sizes = (0x5a4, 0x7fc, 0xf10) if prot else (0x524, 0x7f8, 0xebc)
     header = struct.pack("<4sIHHIII", b"WMFW", 40, 0x300, 0x304, *sizes) + bytes(16)
 
@@ -112,7 +112,10 @@ def program(prot):
     for tag, size in ((0x10000000, sizes[2]*5), (0x12000000, sizes[1]*3)):
         layout += struct.pack("<II", tag, size) + bytes(size)
     layout += descriptor()
-    first = block(0x94, [1, 0, 0, 0, 0x50102, 0, 0, 23])
+    words = [1, 0, 0, 0, 0x50102, 0, 0, 23, 0, 0, 0, 0]
+    if change is not None:
+        words[change] ^= 1
+    first = block(0x94, words)
     last = block(0xd4, [0, 0, 0xabcdef, 0, 0, 0, 0, 1, 0, 0, 0x7fffff, 0x123456])
     return header, layout, first, last, block
 
@@ -240,6 +243,13 @@ class SpeakerProfiles(unittest.TestCase):
                         control(name, 4, 5, kind=5), control(name, 4, 5, length=8)):
             with self.assertRaisesRegex(ValueError, "Unexpected CSPL control layout"):
                 protection_defaults(image.replace(temp, changed))
+
+    def test_initial_calibration_fields(self):
+        for prot in (True, False):
+            for offset, field in ((0, "CSPL_ENABLE"), (6, "CAL_R"), (7, "CAL_AMBIENT"),
+                                  (8, "CAL_STATUS"), (9, "CAL_CHECKSUM"), (11, "CAL_SET_STATUS")):
+                with self.subTest(prot=prot, field=field), self.assertRaisesRegex(ValueError, field):
+                    program_memory(b"".join(program(prot, offset)[:4]), prot)
 
     def test_packed_protection_defaults(self):
         header, layout, first, last, block = program(True)

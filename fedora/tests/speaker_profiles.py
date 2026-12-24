@@ -252,6 +252,13 @@ def program_memory(blob, protection):
         raise ValueError("Unexpected XM layout")
     if not found_cspl:
         raise ValueError("Missing CSPL algorithm descriptor")
+    # Both Sony programs start without a device record. The protection
+    # driver supplies only the three factory words and relies on ambient.
+    initial = {"CSPL_ENABLE": 1, "CAL_AMBIENT": 23, "CAL_R": 0,
+               "CAL_STATUS": 0, "CAL_CHECKSUM": 0, "CAL_SET_STATUS": 0}
+    for name, value in initial.items():
+        if xm.get(XM_BASE + CSPL_CONTROLS[name][0]) != value:
+            raise ValueError(f"Unexpected initial CSPL field {name}")
     return xm
 
 
