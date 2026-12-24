@@ -1180,11 +1180,83 @@ def sensor_card(x,y,name):
         trace(x+205,y+56,164,sensor_series[name],mint,3)
 
 
+volume_worker = ThreadPoolExecutor(max_workers=1,thread_name_prefix='volume')
+volume_job = volume_value = None
+volume_due = 0
+
+
+def speaker_volume(op):
+    try:
+        data = subprocess.check_output(['/usr/local/bin/pdx-speaker-volume',op],
+                                       timeout=2,stderr=subprocess.DEVNULL,text=True)
+        level,maximum = map(int,data.split())
+        if maximum in (20,43) and 0<=level<=maximum:
+            return level,maximum
+    except (OSError,ValueError,subprocess.SubprocessError):
+        pass
+    return None
+
+
+def poll_volume(now):
+    global volume_job,volume_value,volume_due
+    dirty = False
+    if volume_job:
+        op,job = volume_job
+        if not job.done():
+            return False
+        previous = volume_value
+        volume_value = job.result()
+        volume_job = None
+        if op!='get' and volume_value is None:
+            report('Toiminto epäonnistui')
+        dirty = previous!=volume_value or op!='get'
+    if page==4 and now>=volume_due:
+        volume_due = now+.5
+        if not any(row==speakers for _,_,row in layout(offset)):
+            volume_value = None
+            return dirty
+        volume_job = ('get',volume_worker.submit(speaker_volume,'get'))
+    return dirty
+
+
+def volume_buttons(y):
+    left = 214 if portrait else 744
+    for op,x in (('down',left),('up',left+212)):
+        yield op,x,y+(177 if portrait else 104),82,60
+
+
+def volume_enabled(op):
+    if not volume_value:
+        return False
+    level,maximum = volume_value
+    state = sensor_values['Kaiuttimet'][0]
+    return level>0 if op=='down' else level<maximum and state in ('Lepotila','Käynnissä')
+
+
+def volume_tap(px,py):
+    global volume_job
+    for y,_,row in layout(offset):
+        if row!=speakers:
+            continue
+        for op,x,yy,w,h in volume_buttons(y):
+            if x<=px<x+w and yy<=py<yy+h and volume_enabled(op):
+                if not volume_job or volume_job[0]=='get':
+                    volume_job = (op,volume_worker.submit(speaker_volume,op))
+                return
+
+
 def speaker_card(y):
     state,_,channels = sensor_values['Kaiuttimet']
     x,w = (20,508) if portrait else (36,1207)
     ink = {'Suojausvirhe':gold,'Käynnissä':mint}.get(state,muted)
-    box(x,y,w,180 if portrait else 112)
+    box(x,y,w,248 if portrait else 175)
+    for op,bx,by,bw,bh in volume_buttons(y):
+        enabled = volume_enabled(op)
+        box(bx,by,bw,bh,'284257' if enabled else '1c2d3e',14)
+        centered(bx+bw/2,by+39,'+' if op=='up' else '−',30,mint if enabled else muted)
+    label(x+20,by+38,'Äänenvoimakkuus',18,white,True,170 if portrait else 440)
+    value = '%d / %d'%volume_value if volume_value else '–'
+    centered(bx-65,by+38,value,21,white)
     icon('speaker',x+17,y+18,31,ink)
     label(x+59,y+42,'Kaiuttimet',23,white,True,208)
     if portrait:
@@ -1322,12 +1394,14 @@ def row_height(page,row):
             if row==temperatures:
                 return 386
             if row==speakers:
-                return 192
+                return 260
             return 108 if row[0] in power_cards else 295 if row[0] in vectors else 158
         if page==1:
             return 213+31*max(1,len(row[2]))
         return 111 if page==3 else 107
     if page==4:
+        if row==speakers:
+            return 187
         return 230 if row in (vectors,temperatures) else 124
     if page==1:
         return max(146,80+30*len(row[2]))
@@ -2752,6 +2826,8 @@ def gesture(start,end):
             settings_tap(x,y)
         elif page==4 and not visible_groups and 38<=x<303 and 250<=y<314:
             navigate(5)
+        elif page==4 and top<=y<bottom:
+            volume_tap(x,y)
         elif portrait and page==0:
             if 89<=y<334 and (20<=x<267 or 281<=x<528):
                 modal=('cpu' if x<267 else 'ram',)
@@ -3208,6 +3284,7 @@ def display(fd,screen):
                 dirty = True
         if awake and now>=frame_due:
             dirty |= sync_brightness(now)
+            dirty |= poll_volume(now)
             if not dirty and not animation and history[0]:
                 drag.prepare(now)
             if dirty and history[0] and drag.sliding:

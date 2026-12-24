@@ -39,6 +39,7 @@ install -m755 pdx-touch pdx-device pdx-bluetooth pdx-wifi pdx-wifi-share pdx-ins
 install -m755 pdx-keys pdx-led /usr/bin
 install -m755 brightness.sh /usr/bin/pdx-brightness
 install -Dm755 speaker_status.py /usr/local/bin/pdx-speaker-status
+install -Dm755 pdx-speaker-volume /usr/local/bin/pdx-speaker-volume
 install -m644 pdx-idle.conf pdx-keys.sh /etc
 install -Dm644 pdx-watchdog.conf /etc/systemd/system.conf.d/pdx-watchdog.conf
 install -Dm644 -t /usr/share/alsa/ucm2/conf.d/sm8350 Xperia-PDX215.conf Xperia-PDX215-HiFi.conf

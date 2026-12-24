@@ -92,8 +92,12 @@ case "$3" in
 esac
 """)
     mixer.chmod(0o700)
+    control = work/'pdx-speaker-volume'
+    control_script = (root/'fedora/pdx-speaker-volume').read_text()
+    control.write_text(control_script.replace('/run/',directory+'/').replace('/usr/bin/amixer',str(mixer)))
+    control.chmod(0o700)
     hook = (root/'boot/pdx-keys.sh').read_text().replace('/bin/pdx-brightness',str(adjust))
-    hook = hook.replace('/run/',directory+'/').replace('/usr/bin/amixer',str(mixer))
+    hook = hook.replace('/run/',directory+'/').replace('/usr/local/bin/pdx-speaker-volume',str(control))
     hook = hook.replace('/sys/bus/i2c/drivers/cs35l41/',directory+'/').replace('/dev/kmsg',directory+'/kmsg')
     def key(direction):
         subprocess.run(['sh','-c',hook,'hook','volume-'+direction,'down'],cwd=work,check=True)
@@ -149,4 +153,13 @@ esac
     state.write_text('suspended')
     key('up')
     assert int(volume.read_text())==0 and int(level.read_text())==96
+    mixer.chmod(0o700)
+    (work/'fail-read').unlink()
+    for op,want in [('get',0),('up',1),('down',0)]:
+        assert subprocess.check_output([control,op],cwd=work,text=True)==f'{want} 43\n'
+    assert int(level.read_text())==96
+    assert subprocess.run([control,'43'],cwd=work).returncode==2
+    (work/'pdx-speakers/ready').unlink()
+    assert subprocess.run([control,'up'],cwd=work,stderr=subprocess.DEVNULL).returncode!=0
+    assert int(volume.read_text())==0
 print('Side keys, stereo volume bounds and normal brightness sweeps OK')

@@ -29,7 +29,7 @@ bundle = root/'device/android/bundle'
 inputs = {
     'fedora/ucm2': 'Xperia-PDX215.conf Xperia-PDX215-HiFi.conf',
     'dashboard': 'pdx-dashboard dashboard-languages.tsv pdx-touch 90-pdx-dashboard.rules',
-    'fedora': 'pdx-bluetooth pdx-wifi-share pdx-install-vpn pdx-wifi pdx-routing.conf speaker_status.py',
+    'fedora': 'pdx-bluetooth pdx-wifi-share pdx-install-vpn pdx-wifi pdx-routing.conf speaker_status.py pdx-speaker-volume',
     'systemd': ('pdx-keys.conf pdx-keys.service pdx-poweroff.service pdx-poweroff.path '
                 'pdx-touch.service pdx-thermal.service pdx-install-vpn.service dashboard.conf '
                 'pdx-bluetooth.service pdx-wifi.service pdx-network-labels.service'),

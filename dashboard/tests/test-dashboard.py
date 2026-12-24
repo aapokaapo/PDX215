@@ -634,9 +634,25 @@ with patch.dict(g,page=4,visible_groups={'power'},sensor_values={},offset=0,
     g['speaker_readings'].assert_called_once()
     g['update_sensors'](g['sensor_results'].pop())
     assert g['sensor_values']['Kaiuttimet'][2]==active[1]
-    with patch.dict(g,language='en'):
+    with patch.dict(g,language='en',volume_worker=Mock(),volume_value=(20,43),modal=None):
         for angle in (0,90,180,270):
             g['orient'](angle)
+            g['offset']=g['limit']()
+            yy=next(y for y,h,row in g['layout'](g['offset']) if row==g['speakers'])
+            for op,x,y,w,h in g['volume_buttons'](yy):
+                assert g['top']<=y and y+h<=g['bottom'] and x+w<=g['W']
+                point=(x+w//2,y+h//2)
+                for state,target,allowed in [('Lepotila',20,True),('Käynnissä',20,True),
+                        ('Suojausvirhe',20,op=='down'),('Lepotila',0,op=='up'),
+                        ('Lepotila',43,op=='down')]:
+                    g['update_sensors']({'Kaiuttimet':(state,'dsp',())})
+                    with patch.dict(g,volume_job=None,volume_value=(target,43),volume_due=10):
+                        g['gesture'](point,point)
+                        assert bool(g['volume_job'])==allowed
+                        if allowed:
+                            assert g['volume_job'][0]==op
+                            g['volume_job'][1].result.return_value=(19,43)
+                            assert g['poll_volume'](1) and g['volume_value']==(19,43)
             for state,channels in (active,fault,('Lepotila',()),('Ei tietoja',())):
                 g['update_sensors']({'Kaiuttimet':(state,'dsp',channels)})
                 for code in g['languages']:

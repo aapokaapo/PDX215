@@ -8,24 +8,9 @@ adjust() {
     if [ -f /run/pdx-speakers/ready ]; then
         set -- "$1" /sys/bus/i2c/drivers/cs35l41/*-004[01]/power/runtime_status
         if [ "$#" = 3 ] && [ "$(cat "$2")" = active ] && [ "$(cat "$3")" = active ]; then
-            [ -x /usr/bin/amixer ] || return 1
-            # Serialize concurrent key hooks. Never write either codec's raw gain.
             exec 9>/run/pdx-speaker-volume.lock
             /usr/bin/flock -w 1 9 || return 1
-            ctl="name=Protected Speaker Playback Volume"
-            state=$(/usr/bin/amixer -c XperiaPDX215 cget "$ctl" 2>/dev/null) || return 1
-            value=$(printf '%s\n' "$state" | sed -n 's/^  : values=\([0-9][0-9]*\)$/\1/p')
-            maximum=$(printf '%s\n' "$state" | sed -n 's/^  ; type=INTEGER,.*min=0,max=\([0-9][0-9]*\),step=[01]$/\1/p')
-            [ "$value" -ge 0 ] && [ "$value" -le "$maximum" ] || return 1
-            case "$maximum" in 20|43) ;; *) return 1 ;; esac
-            if [ "$1" = up ]; then
-                [ "$value" -lt "$maximum" ] || return 0
-                value=$((value+1))
-            else
-                [ "$value" -gt 0 ] || return 0
-                value=$((value-1))
-            fi
-            /usr/bin/amixer -q -c XperiaPDX215 cset "$ctl" "$value"
+            /usr/local/bin/pdx-speaker-volume "$1" >/dev/null
             return $?
         fi
     fi

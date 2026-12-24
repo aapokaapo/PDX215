@@ -119,6 +119,14 @@ only after both channels succeed and remove it when the service stops.
 The file contains no calibration data. Never create it manually to force
 the route. The kernel checks the selected calibration at each start.
 
+With the power sensor group enabled, open **Sensors → Speakers**.
+Tap − or + to change the protected stereo level by one step before or
+during playback. The display shows the requested level and kernel maximum.
+Use `pdx-speaker-volume get`, `down` or `up` from the active console.
+The side keys adjust volume while both amplifiers are active and brightness
+otherwise. Start quietly. High levels are experimental and DSP limiting
+has not been verified under load.
+
 #### Checking Sony speaker profiles offline
 
 If you already have the extracted XQ-BC52 vendor directory, check its

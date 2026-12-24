@@ -1,0 +1,29 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# A single step on the calibrated stereo control. Never change codec gain.
+set -eu
+case "${1-}" in get|up|down) ;; *) exit 2 ;; esac
+# Both the system key hook and the unprivileged dashboard can lock the
+# calibration marker without granting either user write access to it.
+exec 8</run/pdx-speakers/ready
+/usr/bin/flock -w 1 8
+ctl="name=Protected Speaker Playback Volume"
+read_volume() {
+    state=$(/usr/bin/amixer -c XperiaPDX215 cget "$ctl") || return 1
+    value=$(printf '%s\n' "$state" | sed -n 's/^  : values=\([0-9][0-9]*\)$/\1/p')
+    maximum=$(printf '%s\n' "$state" | sed -n 's/^  ; type=INTEGER,.*values=1,min=0,max=\([0-9][0-9]*\),step=[01]$/\1/p')
+    case "$maximum" in 20|43) ;; *) return 1 ;; esac
+    [ "$value" -ge 0 ] && [ "$value" -le "$maximum" ]
+}
+read_volume
+target=$value
+case "$1" in
+    up) if [ "$value" -lt "$maximum" ]; then target=$((value+1)); fi ;;
+    down) if [ "$value" -gt 0 ]; then target=$((value-1)); fi ;;
+esac
+if [ "$target" != "$value" ]; then
+    /usr/bin/amixer -q -c XperiaPDX215 cset "$ctl" "$target"
+    read_volume
+    [ "$value" = "$target" ]
+fi
+printf '%s %s\n' "$value" "$maximum"

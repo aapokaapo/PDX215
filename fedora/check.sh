@@ -38,6 +38,7 @@ systemctl is-enabled --quiet pdx-wifi.service
 systemctl is-enabled --quiet pdx-bluetooth.service
 test -x /usr/local/libexec/pdx-bluetooth
 test -x /usr/local/bin/pdx-speaker-status
+test -x /usr/local/bin/pdx-speaker-volume
 test -x /usr/bin/btmgmt
 systemctl is-enabled --quiet ModemManager.service
 (cd /usr/lib/firmware/ath11k/WCN6855/hw1.1 && sha256sum --quiet -c /usr/local/share/pdx-wifi.sha256)
