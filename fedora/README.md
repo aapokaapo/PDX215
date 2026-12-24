@@ -467,14 +467,27 @@ timeout -k 2 52 python3 -IB fedora/tests/speaker_playback.py --logger-sweep
 
 The comparison follows the five playback phases of `--trace`. The sweep
 uses the same fixed input peaks and microphone checks as `--headroom 20`.
-It processes microphone samples in memory in a separate process. Both
-tests require a completed paired DSP read within 100 ms. Neither changes
-the mixer level, loads calibration firmware or clears logger fields.
+It processes microphone samples in memory in a separate process.
+To compare both frequencies on each speaker, wait for suspend after
+a successful sweep, then repeat with the two stereo markers exchanged.
+
+```sh
+timeout -k 2 52 python3 -IB fedora/tests/speaker_playback.py --crossed-sweep
+```
+
+The standard sweep uses 1500 Hz on L and 1000 Hz on R. The crossed
+sweep sends 1000 Hz to L and 1500 Hz to R. It changes the microphone
+analysis frequencies to match and keeps the channel labels fixed.
+Compare changes between input steps within each run. All three tests
+require a completed paired DSP read within 100 ms. They leave the
+mixer level and logger fields unchanged and use protection firmware.
 
 Each XM row gives the channel, seconds since the first pair, two raw
 words at absolute XM indices 0x4a and 0x4b, the voltage monitor flag
-and the raw CSPL attenuation word. The latter is at CSPL-relative
-offset 0x4a, a different address. The test checks the second absolute
+and the raw CSPL attenuation word. Attenuation is at CSPL-relative
+offset 0x4a, a different address. The last two columns contain absolute
+XM word 0x46 and the running peak BDLOG_MAX_EXC. A running peak can
+stay high when the input falls. The test checks the second absolute
 word against the installed channel tuning. Range rows give minimum,
 median and maximum of the first word for each host feed window.
 Sequential reads and audio buffering limit timing precision. These

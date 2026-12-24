@@ -180,11 +180,15 @@ def check_mics():
         expect(f"TX_AIF1_CAP Mixer DEC{channel}", "on")
 
 
-def marker_levels(raw):
+def marker_frequencies(crossed):
+    return (1000, 1500) if crossed else (1500, 1000)
+
+
+def marker_levels(raw, crossed=False):
     """Keep only median marker and nearby noise amplitudes from five 200 ms windows."""
     require(len(raw) == RATE * 4, "Incomplete stereo capture")
     result = {}
-    for channel, (side, hz) in enumerate((("L", 1500), ("R", 1000))):
+    for channel, (side, hz) in enumerate(zip("LR", marker_frequencies(crossed), strict=True)):
         pcm = struct.unpack("<96000h", raw)[channel::2]
         require(max(map(abs, pcm)) < 32767, "Clipped microphone input")
         # All five bins are multiples of 50 Hz. Fold ten 20 ms periods
@@ -205,7 +209,7 @@ def marker_levels(raw):
     return result
 
 
-def capture_levels():
+def capture_levels(crossed=False):
     check_mics()
     # Codec startup clips in the first 100 ms even in a quiet room.
     # Discard two 100 ms periods and reject clipping in the whole next second.
@@ -213,7 +217,7 @@ def capture_levels():
         ["arecord", "--fatal-errors", "-q", "-D", f"hw:{CARD},1", "-t", "raw",
          "-c2", "-r48000", "-f", "S16_LE", "-s", "57600"], timeout=1.65)
     check_mics()
-    return marker_levels(raw[9600 * 4:])
+    return marker_levels(raw[9600 * 4:], crossed)
 
 
 def report_levels(readings, samples):
@@ -233,17 +237,18 @@ def report_levels(readings, samples):
         require(change > 0, side + " acoustic response did not increase")
 
 
-def tone(peak=4096, *, hold=False):
+def tone(peak=4096, *, hold=False, crossed=False):
     require(peak == 2048 or peak in INPUT_PEAKS, "Unexpected input peak")
     require(not hold or peak in (2048, 4096), "Unexpected sustained input peak")
     # One continuous phase. Two 50 ms fades keep its sum of squared
     # samples below four ordinary bursts with 10 ms fades each.
     frames, fade = (4 * RATE, RATE // 20) if hold else (RATE, RATE // 100)
+    frequencies = marker_frequencies(crossed)
     data = bytearray()
     for i in range(frames):
         scale = peak * min(1, i / fade, (frames - 1 - i) / fade)
         data.extend(struct.pack("<hh", *(round(scale * math.sin(math.tau * hz * i / RATE))
-                                        for hz in (1500, 1000))))
+                                        for hz in frequencies)))
     return [data[i:i+len(SILENCE)] for i in range(0, len(data), len(SILENCE))]
 
 
@@ -542,7 +547,9 @@ def check_step(readings):
 
 
 def playback(player, pool, seconds, *, compare=False, readings=None, trace=None, stop=None,
-             windows=None, headroom=None, guard=None, hold=False, mic_pool=None, logger=None):
+             windows=None, headroom=None, guard=None, hold=False, mic_pool=None, logger=None, crossed=False):
+    require(not crossed or (logger is not None and headroom == 20 and trace is not None),
+            "Crossed markers require the monitored sweep")
     levels = readings is not None
     require(not (levels and compare), "Conflicting test modes")
     require(not hold or compare, "Sustained tones require comparison")
@@ -558,7 +565,7 @@ def playback(player, pool, seconds, *, compare=False, readings=None, trace=None,
         require(headroom in (17, 20), "Unexpected speaker level")
         require(levels and (trace is None or logger is not None),
                 "Headroom requires microphone measurements")
-        patterns = {peak: tone(peak) for peak in set(INPUT_PEAKS)}
+        patterns = {peak: tone(peak, crossed=crossed) for peak in set(INPUT_PEAKS)}
         patterns["quiet"] = patterns[0]
         sequence = INPUT_PEAKS
     else:
@@ -592,7 +599,7 @@ def playback(player, pool, seconds, *, compare=False, readings=None, trace=None,
             pending = pool.submit(sample, previous, current, index < 2)
         recording = None
         if levels and index and index % 2 == 0:
-            recording = (mic_pool or pool).submit(capture_levels)
+            recording = (mic_pool or pool).submit(capture_levels, crossed)
         check_pending = guard is not None and index > 0
         start = time.monotonic()
         pattern = patterns[phase]
@@ -901,8 +908,8 @@ def amplifier_maps():
     return maps
 
 
-def read_logger_words(registers, position, expected, attenuation_pos):
-    """The candidate pair and the separate CSPL attenuation word."""
+def read_logger_words(registers, position, expected, attenuation_pos, candidate_pos):
+    """Read only the three candidate XM words and CSPL attenuation."""
     data = os.pread(registers.fileno(), 36, position)
     match = re.fullmatch(rb"2800128: 00([0-9a-f]{6})\n280012c: 00([0-9a-f]{6})\n", data)
     require(match is not None, "Invalid XM logger read")
@@ -912,7 +919,10 @@ def read_logger_words(registers, position, expected, attenuation_pos):
     raw = os.pread(registers.fileno(), 18, attenuation_pos)
     attenuation = re.fullmatch(rb"2800378: 00([0-9a-f]{6})\n", raw)
     require(attenuation is not None, "Invalid XM attenuation read")
-    return int(attenuation[1], 16), value, reference
+    raw = os.pread(registers.fileno(), 18, candidate_pos)
+    candidate = re.fullmatch(rb"2800118: 00([0-9a-f]{6})\n", raw)
+    require(candidate is not None, "Invalid XM candidate read")
+    return int(candidate[1], 16), int(attenuation[1], 16), value, reference
 
 
 @contextmanager
@@ -924,9 +934,10 @@ def logger_reader():
         for side, directory in amplifier_maps().items():
             ranges = (directory / "range").read_text()
             position = register_position(ranges, 0x02800128, 2)
+            candidate_pos = register_position(ranges, 0x02800118, 1)
             attenuation_pos = register_position(ranges, 0x02800378, 1)
             registers = stack.enter_context((directory / "registers").open("rb", buffering=0))
-            sources[side] = registers, position, profiles[side][621], attenuation_pos
+            sources[side] = registers, position, profiles[side][621], attenuation_pos, candidate_pos
         yield lambda side: read_logger_words(*sources[side])
 
 
@@ -1037,7 +1048,9 @@ def probe_startup(*, silence_ms=None, reprepare=False, prime=False):
 
 
 def run(seconds, *, compare=False, levels=False, trace_mode=False, headroom=None,
-        volume_steps=False, hold=False, logger_mode=False):
+        volume_steps=False, hold=False, logger_mode=False, crossed=False):
+    require(not crossed or (logger_mode and headroom == 20 and not compare),
+            "Crossed markers require the monitored sweep")
     require(not logger_mode or (trace_mode and (compare or headroom == 20)),
             "Logger requires a level-20 trace")
     check_idle()
@@ -1045,6 +1058,7 @@ def run(seconds, *, compare=False, levels=False, trace_mode=False, headroom=None
         require(headroom in (17, 20), "Unexpected speaker level")
         expect(VOLUME, str(headroom))
         print("Fixed stereo volume", headroom, flush=True)
+        print("L/R marker frequencies (Hz)", *marker_frequencies(crossed), flush=True)
         levels = True
     else:
         expect(VOLUME, "20")
@@ -1069,7 +1083,7 @@ def run(seconds, *, compare=False, levels=False, trace_mode=False, headroom=None
         try:
             samples = playback(player, pool, seconds, compare=compare, readings=readings,
                                trace=trace, stop=stop, windows=windows, headroom=headroom,
-                               guard=guard, hold=hold, mic_pool=mic_pool, logger=logger)
+                               guard=guard, hold=hold, mic_pool=mic_pool, logger=logger, crossed=crossed)
             player.stdin.close()
             require(player.wait(timeout=3) == 0, "Playback failed")
         except BrokenPipeError as error:
@@ -1098,11 +1112,12 @@ def run(seconds, *, compare=False, levels=False, trace_mode=False, headroom=None
         phases = INPUT_PEAKS if headroom else PHASES
         report_trace(trace, windows, phases)
         if logger_mode:
-            print("XM side seconds absolute_4a absolute_4b VMON_LOW ATTENUATION")
+            print("XM side seconds absolute_4a absolute_4b VMON_LOW ATTENUATION absolute_46 MAX_EXC")
             for t, pair in trace:
                 for side in "LR":
                     low = pair[side][1 + TRACE_FIELDS.index(VMON_FLAG)]
-                    print("XM", side, f"{t-trace[0][0]:.4f}", *pair[side][-2:], low, pair[side][-3])
+                    print("XM", side, f"{t-trace[0][0]:.4f}", *pair[side][-2:], low, pair[side][-3],
+                          pair[side][-4], pair[side][1 + TRACE_FIELDS.index("BDLOG_MAX_EXC")])
             for phase, (begin, end) in zip(phases, windows, strict=True):
                 for side in "LR":
                     values = [pair[side][-2] for t, pair in trace if begin + 0.1 < t < end]
@@ -1125,10 +1140,12 @@ if __name__ == "__main__":
                       help="Observe both DSPs for two seconds without starting playback")
     mode.add_argument("--verify-tuning", action="store_true",
                       help="Compare the preloaded Sony tuning against DSP memory via debugfs")
+    mode.add_argument("--crossed-sweep", action="store_true",
+                      help="Repeat the monitored sweep with L at 1000 Hz and R at 1500 Hz")
     mode.add_argument("--logger-sweep", action="store_true",
                       help="Monitor XM during the fixed level-20 input sweep with microphone checks")
     mode.add_argument("--logger-trace", action="store_true",
-                      help="Run the level-20 trace with three additional read-only XM words per side")
+                      help="Run the level-20 trace with four additional read-only XM words per side")
     mode.add_argument("--gain-audit", action="store_true",
                       help="Check idle ALSA gain scales and installed protection files without playback")
     mode.add_argument("--silence", type=int, choices=(500, 2000), metavar="{500,2000}",
@@ -1162,8 +1179,9 @@ if __name__ == "__main__":
         probe_startup(silence_ms=2000 if args.reprepare else args.silence,
                       reprepare=args.reprepare, prime=args.prime)
         sys.exit(0)
-    if args.logger_sweep:
-        run(4 * len(INPUT_PEAKS), headroom=20, trace_mode=True, logger_mode=True)
+    if args.logger_sweep or args.crossed_sweep:
+        run(4 * len(INPUT_PEAKS), headroom=20, trace_mode=True, logger_mode=True,
+            crossed=args.crossed_sweep)
         sys.exit(0)
     if args.headroom:
         run(4 * len(INPUT_PEAKS), headroom=args.headroom)

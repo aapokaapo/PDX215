@@ -452,13 +452,15 @@ class TestSpeakerPlayback(unittest.TestCase):
     def test_logger_word_checks(self):
         rows = b"2800128: 000000fa\n280012c: 000000ab\n"
         with tempfile.TemporaryFile() as f:
-            f.write(b"prefix" + rows + b"2800378: 007fffff\n")
+            f.write(b"prefix" + rows + b"2800378: 007fffff\n2800118: 000000c1\n")
             f.flush()
-            self.assertEqual(probe.read_logger_words(f, 6, 171, 42), (0x7fffff, 250, 171))
+            self.assertEqual(probe.read_logger_words(f, 6, 171, 42, 60), (193, 0x7fffff, 250, 171))
             with self.assertRaisesRegex(RuntimeError, "reference"):
-                probe.read_logger_words(f, 6, 172, 42)
+                probe.read_logger_words(f, 6, 172, 42, 60)
             with self.assertRaisesRegex(RuntimeError, "attenuation"):
-                probe.read_logger_words(f, 6, 171, 6)
+                probe.read_logger_words(f, 6, 171, 6, 60)
+            with self.assertRaisesRegex(RuntimeError, "candidate"):
+                probe.read_logger_words(f, 6, 171, 42, 42)
             for bad in (rows[:-1], rows[18:]+rows[:18], rows.replace(b"000000fa", b"010000fa"),
                         rows.replace(b"000000ab", b"XXXXXXXX")):
                 f.seek(0)
@@ -466,7 +468,7 @@ class TestSpeakerPlayback(unittest.TestCase):
                 f.truncate()
                 f.flush()
                 with self.assertRaisesRegex(RuntimeError, "Invalid XM"):
-                    probe.read_logger_words(f, 0, 171, 42)
+                    probe.read_logger_words(f, 0, 171, 42, 60)
 
     @patch.object(probe, "dsp_words")
     def test_logger_preserves_pair_and_deadline(self, words):
@@ -474,7 +476,7 @@ class TestSpeakerPlayback(unittest.TestCase):
         word.side_effect = lambda name: 2 if name.endswith("CAL_SET_STATUS") else 0
         trace = []
         stop = probe.Event()
-        logger = Mock(side_effect=[(7, 1, 3), (7, 2, 3)])
+        logger = Mock(side_effect=[(6, 7, 1, 3), (6, 7, 2, 3)])
         with patch.object(stop, "wait", side_effect=lambda delay: stop.set()):
             probe.trace_dsp(stop, trace, logger)
         self.assertEqual([trace[0][1][side][-2:] for side in "LR"], [(1, 3), (2, 3)])
@@ -686,6 +688,19 @@ class TestSpeakerPlayback(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "fault"):
                 probe.playback(player, Immediate(), 20, compare=True)
         self.assertEqual(player.stdin.getvalue(), probe.SILENCE * 10)
+
+    def test_crossed_markers(self):
+        for peak in (4096, 30720):
+            normal = b"".join(probe.tone(peak))
+            swapped = b"".join(probe.tone(peak, crossed=True))
+            for byte in range(4):
+                self.assertEqual(normal[byte::4], swapped[byte ^ 2::4])
+            for marker, _ in probe.marker_levels(swapped, True).values():
+                self.assertAlmostEqual(marker, peak, delta=1)
+            for marker, _ in probe.marker_levels(swapped).values():
+                self.assertLess(marker, 1)
+        with self.assertRaisesRegex(RuntimeError, "monitored sweep"):
+            probe.run(32, headroom=20, crossed=True)
 
     def test_headroom_index(self):
         for index in (0, 18, 21, True):
