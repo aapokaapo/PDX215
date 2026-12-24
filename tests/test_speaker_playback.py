@@ -635,6 +635,40 @@ class TestSpeakerPlayback(unittest.TestCase):
         self.assertEqual(player.stdin.getvalue(),
                          probe.SILENCE * 30 + b"".join(probe.tone()) * 12 + probe.SILENCE * 5)
 
+    def test_acoustic_channel_isolation(self):
+        patterns = probe.acoustic_patterns()
+        self.assertEqual(set(patterns), set(probe.ACOUSTIC_PHASES))
+        ref = memoryview(b"".join(probe.tone(hold=True))).cast("h")
+        for side, hz in probe.ACOUSTIC_PHASES[1:-1]:
+            pcm = memoryview(b"".join(patterns[side, hz])).cast("h")
+            dst = "LR".index(side)
+            self.assertFalse(any(pcm[1-dst::2]))
+            self.assertEqual(pcm[dst::2], ref[probe.marker_frequencies(False).index(hz)::2])
+        self.assertEqual(b"".join(patterns["quiet"]), probe.SILENCE*40)
+
+    def test_acoustic_bins(self):
+        pcm = b"".join(probe.tone(hold=True))[probe.RATE*4:probe.RATE*8]
+        bins = probe.acoustic_levels(pcm)
+        for mic, hz in enumerate((1500, 1000)):
+            self.assertAlmostEqual(bins[mic, hz][0], 4096, delta=1)
+            self.assertLess(bins[mic, 2*hz][0], 1)
+        for bad in (pcm[:-1], b"\x00\x80"+pcm[2:]):
+            with self.assertRaises(RuntimeError):
+                probe.acoustic_levels(bad)
+
+    def test_acoustic_floor(self):
+        quiet = {(mic, hz): (1, 1) for mic in range(2) for hz in (1000, 1500, 2000, 3000, 4500)}
+        rows = [quiet.copy() for _ in probe.ACOUSTIC_PHASES]
+        for i, (_, hz) in enumerate(probe.ACOUSTIC_PHASES[1:-1], 1):
+            rows[i][0, hz] = (100, 1)
+            rows[i][0, 2*hz] = (10, 1)
+        with redirect_stdout(StringIO()) as output:
+            probe.report_acoustic(rows)
+            self.assertEqual(output.getvalue().count("-20.00 unresolved"), 4)
+            rows[-1][0, 1000] = (60, 1)
+            with self.assertRaisesRegex(RuntimeError, "Missing acoustic"):
+                probe.report_acoustic(rows)
+
     def test_compare_stream(self):
         player = Player()
         data = [{s: (i, i, 3, i * 5, 0) for s in "LR"} for i in range(11)]

@@ -184,32 +184,71 @@ def marker_frequencies(crossed):
     return (1000, 1500) if crossed else (1500, 1000)
 
 
+ACOUSTIC_PHASES = ("quiet", ("L", 1000), ("R", 1000), ("R", 1500), ("L", 1500), "quiet")
+
+
+def bin_levels(pcm, hz):
+    """Median fundamental and nearby floor from five coherent 200 ms windows."""
+    require(max(map(abs, pcm)) < 32767, "Clipped microphone input")
+    # All five bins are multiples of 50 Hz. Fold ten 20 ms periods
+    # before projecting so the result remains coherent over 200 ms.
+    markers, noise = [], []
+    for start in range(0, RATE, 9600):
+        window = pcm[start:start + 9600]
+        folded = [sum(window[i::960]) for i in range(960)]
+        bins = []
+        for f in (hz, hz - 100, hz - 50, hz + 50, hz + 100):
+            w = math.tau * f / RATE
+            x = sum(v * math.cos(w * i) for i, v in enumerate(folded))
+            y = sum(v * math.sin(w * i) for i, v in enumerate(folded))
+            bins.append(math.hypot(x, y) / 4800)
+        markers.append(bins[0])
+        noise.append(max(bins[1:]))
+    return median(markers), median(noise)
+
+
 def marker_levels(raw, crossed=False):
-    """Keep only median marker and nearby noise amplitudes from five 200 ms windows."""
     require(len(raw) == RATE * 4, "Incomplete stereo capture")
-    result = {}
-    for channel, (side, hz) in enumerate(zip("LR", marker_frequencies(crossed), strict=True)):
-        pcm = struct.unpack("<96000h", raw)[channel::2]
-        require(max(map(abs, pcm)) < 32767, "Clipped microphone input")
-        # All five bins are multiples of 50 Hz. Fold ten 20 ms periods
-        # before projecting so the result remains coherent over 200 ms.
-        markers, noise = [], []
-        for start in range(0, RATE, 9600):
-            window = pcm[start:start + 9600]
-            folded = [sum(window[i::960]) for i in range(960)]
-            bins = []
-            for f in (hz, hz - 100, hz - 50, hz + 50, hz + 100):
-                w = math.tau * f / RATE
-                x = sum(v * math.cos(w * i) for i, v in enumerate(folded))
-                y = sum(v * math.sin(w * i) for i, v in enumerate(folded))
-                bins.append(math.hypot(x, y) / 4800)
-            markers.append(bins[0])
-            noise.append(max(bins[1:]))
-        result[side] = median(markers), median(noise)
-    return result
+    pcm = struct.unpack("<96000h", raw)
+    return {side: bin_levels(pcm[channel::2], hz)
+            for channel, (side, hz) in enumerate(zip("LR", marker_frequencies(crossed), strict=True))}
 
 
-def capture_levels(crossed=False):
+def acoustic_levels(raw):
+    require(len(raw) == RATE * 4, "Incomplete stereo capture")
+    pcm = struct.unpack("<96000h", raw)
+    return {(mic, hz): bin_levels(pcm[mic::2], hz)
+            for mic in range(2) for hz in (1000, 1500, 2000, 3000, 4500)}
+
+
+def report_acoustic(readings):
+    require(len(readings) == len(ACOUSTIC_PHASES), "Incomplete acoustic comparison")
+    print("speaker Hz mic fundamental_dBFS margin_dB H2_dBc H3_dBc")
+    valid = set()
+    for (side, hz), row in zip(ACOUSTIC_PHASES[1:-1], readings[1:-1], strict=True):
+        for mic in range(2):
+            def measured(freq):
+                key = mic, freq
+                marker, noise = row[key]
+                floor = max(noise, readings[0][key][0], readings[-1][key][0], 1e-9)
+                return marker, marker / floor
+
+            base, ratio = measured(hz)
+            if ratio < 2:
+                print(side, hz, mic, "below margin")
+                continue
+            valid.add((side, hz))
+            harmonics = []
+            for n in (2, 3):
+                value, margin = measured(n * hz)
+                harmonics.append(f"{20*math.log10(value/base):.2f}" if margin >= 2 else "unresolved")
+            print(side, hz, mic, f"{20*math.log10(base/32768):.2f}", f"{20*math.log10(ratio):.2f}",
+                  *harmonics)
+    print("Whole acoustic path. Unresolved bins are below twice the local floor.")
+    require(valid == set(ACOUSTIC_PHASES[1:-1]), "Missing acoustic response")
+
+
+def capture_levels(crossed=False, acoustic=False):
     check_mics()
     # Codec startup clips in the first 100 ms even in a quiet room.
     # Discard two 100 ms periods and reject clipping in the whole next second.
@@ -217,7 +256,7 @@ def capture_levels(crossed=False):
         ["arecord", "--fatal-errors", "-q", "-D", f"hw:{CARD},1", "-t", "raw",
          "-c2", "-r48000", "-f", "S16_LE", "-s", "57600"], timeout=1.65)
     check_mics()
-    return marker_levels(raw[9600 * 4:], crossed)
+    return acoustic_levels(raw[9600 * 4:]) if acoustic else marker_levels(raw[9600 * 4:], crossed)
 
 
 def report_levels(readings, samples):
@@ -250,6 +289,23 @@ def tone(peak=4096, *, hold=False, crossed=False):
         data.extend(struct.pack("<hh", *(round(scale * math.sin(math.tau * hz * i / RATE))
                                         for hz in frequencies)))
     return [data[i:i+len(SILENCE)] for i in range(0, len(data), len(SILENCE))]
+
+
+def acoustic_patterns():
+    # Reuse the same held reference bytes on both speakers, one at a time.
+    patterns = {"quiet": [SILENCE] * 40}
+    stereo = tone(hold=True)
+    for side, hz in ACOUSTIC_PHASES[1:-1]:
+        src = marker_frequencies(False).index(hz)
+        dst = "LR".index(side)
+        blocks = []
+        for block in stereo:
+            data = bytearray(len(block))
+            for byte in (0, 1):
+                data[2*dst+byte::4] = block[2*src+byte::4]
+            blocks.append(data)
+        patterns[side, hz] = blocks
+    return patterns
 
 
 def stimulus(levels=False, *, hold=False):
@@ -547,7 +603,7 @@ def check_step(readings):
 
 
 def playback(player, pool, seconds, *, compare=False, readings=None, trace=None, stop=None,
-             windows=None, headroom=None, guard=None, hold=False, mic_pool=None, logger=None, crossed=False):
+             windows=None, headroom=None, guard=None, hold=False, mic_pool=None, logger=None, crossed=False, acoustic=False):
     require(not crossed or (logger is not None and headroom == 20 and trace is not None),
             "Crossed markers require the monitored sweep")
     levels = readings is not None
@@ -561,6 +617,11 @@ def playback(player, pool, seconds, *, compare=False, readings=None, trace=None,
         patterns = {n: marker for n in (20, 17, 18, 19)}
         patterns["quiet"] = [SILENCE] * 10
         sequence = VOLUME_PHASES
+    elif acoustic:
+        require(levels and trace is not None and stop is not None and headroom is None,
+                "Acoustic comparison requires supervised playback")
+        sequence = ACOUSTIC_PHASES
+        patterns = acoustic_patterns()
     elif headroom is not None:
         require(headroom in (17, 20), "Unexpected speaker level")
         require(levels and (trace is None or logger is not None),
@@ -589,7 +650,7 @@ def playback(player, pool, seconds, *, compare=False, readings=None, trace=None,
         if guard and index:
             guard.require_live()
         if index == 1 and trace is not None:
-            require((compare or headroom) and stop is not None, "Trace requires comparison")
+            require((compare or headroom or acoustic) and stop is not None, "Trace requires comparison")
             monitor = pool.submit(trace_dsp, stop, trace, logger)
         if volume_steps and phase != "quiet" and phase != current:
             guard.change(current, phase)
@@ -599,7 +660,8 @@ def playback(player, pool, seconds, *, compare=False, readings=None, trace=None,
             pending = pool.submit(sample, previous, current, index < 2)
         recording = None
         if levels and index and index % 2 == 0:
-            recording = (mic_pool or pool).submit(capture_levels, crossed)
+            recording = (mic_pool.submit(capture_levels, False, True) if acoustic else
+                         (mic_pool or pool).submit(capture_levels, crossed))
         check_pending = guard is not None and index > 0
         start = time.monotonic()
         pattern = patterns[phase]
@@ -1049,7 +1111,12 @@ def probe_startup(*, silence_ms=None, reprepare=False, prime=False):
 
 
 def run(seconds, *, compare=False, levels=False, trace_mode=False, headroom=None,
-        volume_steps=False, hold=False, logger_mode=False, crossed=False):
+        volume_steps=False, hold=False, logger_mode=False, crossed=False, acoustic=False):
+    if acoustic:
+        require(not any((volume_steps, compare, hold, logger_mode, crossed)) and headroom is None,
+                "Conflicting acoustic mode")
+        levels = trace_mode = True
+        installed_tuning()
     require(not crossed or (logger_mode and headroom == 20 and not compare),
             "Crossed markers require the monitored sweep")
     require(not logger_mode or (trace_mode and (compare or headroom == 20)),
@@ -1076,15 +1143,18 @@ def run(seconds, *, compare=False, levels=False, trace_mode=False, headroom=None
     # Keep microphone analysis off the DSP reader's Python interpreter.
     # Only the marker amplitudes leave the child. Never fork a live PCM.
     capture = (ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn"))
-               if volume_steps or (logger_mode and headroom) else nullcontext())
+               if volume_steps or acoustic or (logger_mode and headroom) else nullcontext())
     with (logger_reader() if logger_mode else nullcontext() as logger,
           capture as mic_pool, ThreadPoolExecutor(max_workers=2 if levels or trace_mode else 1) as pool,
+          locked_volume() if acoustic else nullcontext() as volume,
           subprocess.Popen(command, stdin=subprocess.PIPE) as player,
           temporary_volume() if volume_steps else nullcontext() as guard):
         try:
+            if acoustic:
+                require(volume[0]() == 20, "Unexpected locked level")
             samples = playback(player, pool, seconds, compare=compare, readings=readings,
                                trace=trace, stop=stop, windows=windows, headroom=headroom,
-                               guard=guard, hold=hold, mic_pool=mic_pool, logger=logger, crossed=crossed)
+                               guard=guard, hold=hold, mic_pool=mic_pool, logger=logger, crossed=crossed, acoustic=acoustic)
             player.stdin.close()
             require(player.wait(timeout=3) == 0, "Playback failed")
         except BrokenPipeError as error:
@@ -1107,10 +1177,12 @@ def run(seconds, *, compare=False, levels=False, trace_mode=False, headroom=None
         expect(VOLUME, "20")
     elif headroom:
         report_headroom(readings, samples)
+    elif acoustic:
+        report_acoustic(readings)
     elif levels:
         report_levels(readings, samples)
     if trace_mode:
-        phases = INPUT_PEAKS if headroom else PHASES
+        phases = INPUT_PEAKS if headroom else ACOUSTIC_PHASES if acoustic else PHASES
         report_trace(trace, windows, phases)
         if logger_mode:
             print("XM side seconds absolute_4a absolute_4b VMON_LOW ATTENUATION absolute_46 MAX_EXC")
@@ -1162,6 +1234,8 @@ if __name__ == "__main__":
                       help="Trace four-second continuous tones at level 20 with S16 peak 4096")
     mode.add_argument("--levels", action="store_true",
                       help="Use internal microphones for six 1.2-second relative level checks")
+    mode.add_argument("--acoustic", action="store_true",
+                      help="Compare each speaker at 1000 and 1500 Hz with both microphones at level 20")
     mode.add_argument("--volume-steps", action="store_true",
                       help="Temporarily set stereo levels 20, 17, 18, 19 and 20 with microphone checks")
     mode.add_argument("--headroom", type=int, choices=(17, 20),
@@ -1172,6 +1246,9 @@ if __name__ == "__main__":
         sys.exit(0)
     if args.verify_tuning:
         verify_preloaded()
+        sys.exit(0)
+    if args.acoustic:
+        run(4 * len(ACOUSTIC_PHASES), acoustic=True)
         sys.exit(0)
     if args.volume_steps:
         run(4 * len(VOLUME_PHASES), volume_steps=True)
