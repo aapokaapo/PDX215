@@ -16,11 +16,13 @@ YM_BASE = 0x0e
 TUNING_START = 116
 CSPL_VERSION = 0x1d2f00
 XM_BASE = 0x94
+CSPL_XM_WORDS = 0x4e
 # Sony CSPL algorithm (0xcd), word offsets and WMFW access flags.
 # Readable = 1, writable = 2, volatile = 4. Linux restricts writes separately.
 CSPL_CONTROLS = {
     "CSPL_ENABLE": (0, 3), "CSPL_STATE": (2, 5), "CSPL_ERRORNO": (3, 5),
-    "CSPL_TEMPERATURE": (4, 5), "CAL_AMBIENT": (7, 3), "CAL_R_SELECTED": (10, 7),
+    "CSPL_TEMPERATURE": (4, 5), "CAL_R": (6, 0), "CAL_AMBIENT": (7, 3),
+    "CAL_STATUS": (8, 0), "CAL_CHECKSUM": (9, 0), "CAL_R_SELECTED": (10, 7),
     "CAL_SET_STATUS": (11, 7), "DIAG_F0": (12, 7), "DIAG_Z_LOW_DIFF": (13, 7),
     "DIAG_F0_STATUS": (14, 7), "RTLOG_STATE": (0x10, 7),
     "BDLOG_MAX_TEMP": (0x42, 7), "BDLOG_MAX_EXC": (0x43, 7),
@@ -177,7 +179,7 @@ def check_cspl_controls(data):
         seen.add(key)
         if memory == 5:  # WMFW_ADSP2_XM, one 24-bit word per four bytes
             end = offset + length // 4
-            if not length or length % 4 or XM_BASE + end > 0x5a4:
+            if not length or length % 4 or end > CSPL_XM_WORDS:
                 raise ValueError("Invalid CSPL XM control range")
             words = range(offset, end)
             if not occupied.isdisjoint(words):
@@ -219,7 +221,7 @@ def program_memory(blob, protection):
                 if index in xm:
                     raise ValueError("Overlapping XM")
                 xm[index] = word
-        elif kind == 0xf2 and protection:  # WMFW_ALGORITHM_DATA
+        elif kind == 0xf2:  # WMFW_ALGORITHM_DATA in both Sony programs
             if offset or size < 4:
                 raise ValueError("Invalid WMFW algorithm descriptor")
             if int.from_bytes(blob[pos:pos+4], "little") == 0xcd:
@@ -234,9 +236,9 @@ def program_memory(blob, protection):
     # wmfw_halo_alg_hdr stores XM base, XM size, YM base and YM size
     # after the ID and version. Word 13 is the XM size, not the YM base.
     if ([xm.get(i) for i in (3, 4, 9, 10, 11, 12, 13, 14, 15)]
-            != [0x400a4, 0x1b00, 2, 0xcd, CSPL_VERSION, XM_BASE, 0x4e, YM_BASE, 0x7e9]):
+            != [0x400a4, 0x1b00, 2, 0xcd, CSPL_VERSION, XM_BASE, CSPL_XM_WORDS, YM_BASE, 0x7e9]):
         raise ValueError("Unexpected XM layout")
-    if protection and not found_cspl:
+    if not found_cspl:
         raise ValueError("Missing CSPL algorithm descriptor")
     return xm
 

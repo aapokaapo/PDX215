@@ -84,7 +84,8 @@ def control(name, offset, flags, memory=5, kind=4, length=4):
 def descriptor(*extra):
     records = [control(name, offset, flags) for name, offset, flags in (
         (b"CSPL_ENABLE", 0, 3), (b"CSPL_STATE", 2, 5), (b"CSPL_ERRORNO", 3, 5),
-        (b"CSPL_TEMPERATURE", 4, 5), (b"CAL_AMBIENT", 7, 3), (b"CAL_R_SELECTED", 10, 7),
+        (b"CSPL_TEMPERATURE", 4, 5), (b"CAL_R", 6, 0), (b"CAL_AMBIENT", 7, 3),
+        (b"CAL_STATUS", 8, 0), (b"CAL_CHECKSUM", 9, 0), (b"CAL_R_SELECTED", 10, 7),
         (b"CAL_SET_STATUS", 11, 7), (b"DIAG_F0", 12, 7), (b"DIAG_Z_LOW_DIFF", 13, 7),
         (b"DIAG_F0_STATUS", 14, 7), (b"RTLOG_STATE", 16, 7),
         (b"BDLOG_MAX_TEMP", 66, 7), (b"BDLOG_MAX_EXC", 67, 7),
@@ -107,8 +108,7 @@ def program(prot):
 
     layout = block(0, [0, 0, 0, 0x400a4, 0x1b00, 0, 0, 0, 0, 2,
                        0xcd, 0x1d2f00, 0x94, 0x4e, 0x0e, 0x7e9])
-    if prot:
-        layout += descriptor()
+    layout += descriptor()
     first = block(0x94, [1, 0, 0, 0, 0x50102, 0, 0, 23])
     last = block(0xd4, [0, 0, 0xabcdef, 0, 0, 0, 0, 1, 0, 0, 0x7fffff, 0x123456])
     return header, layout, first, last, block
@@ -185,6 +185,16 @@ class SpeakerProfiles(unittest.TestCase):
                 self.assertEqual(len(words), count)
                 self.assertEqual(words[:-2], tuple(coefficients(mode == "prot", side == "L")))
                 self.assertEqual(words[-2:], struct.unpack(">II", unpacked_tail(mode == "prot", side == "L")))
+
+    def test_calibration_control_layout(self):
+        for prot in (False, True):
+            image = b"".join(program(prot)[:4])
+            for bad in (b"", descriptor()*2, descriptor(control(b"outside", 78, 3)),
+                        descriptor().replace(control(b"CAL_R", 6, 0), control(b"CAL_R", 6, 3)),
+                        descriptor().replace(b"CAL_STATUS", b"CAL_RESULT"),
+                        descriptor().replace(control(b"CAL_CHECKSUM", 9, 0), control(b"CAL_CHECKSUM", 8, 0))):
+                with self.assertRaises(ValueError):
+                    program_memory(image.replace(descriptor(), bad), prot)
 
     def test_control_metadata_independent_of_initial_values(self):
         image = b"".join(program(True)[:4])
