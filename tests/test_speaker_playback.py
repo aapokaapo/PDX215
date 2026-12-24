@@ -357,6 +357,25 @@ class TestSpeakerPlayback(unittest.TestCase):
         self.assertIn("R SPK_OUTPUT_POWER raw 5 5 nonzero 2", result.getvalue())
         self.assertIn("L DIAG_Z_LOW_DIFF raw 0 0 nonzero 0", result.getvalue())
 
+    def test_vmon_edges_per_trace(self):
+        def row(low):
+            return (1, *(low if name == probe.VMON_FLAG else 0 for name in probe.TRACE_FIELDS))
+        trace = [(10 + index/10, {"L": row(low), "R": row(1)})
+                 for index, low in enumerate((1, 1, 0, 1, 0))]
+        with redirect_stdout(StringIO()) as result:
+            probe.report_trace(trace)
+        text = result.getvalue()
+        self.assertIn("L VMON low 1->0 observed 2, first adjacent sample times 100.0/200.0 ms", text)
+        self.assertIn("L VMON low 0->1 observed 1", text)
+        self.assertIn("R VMON low 1->0 observed 0", text)
+        with redirect_stdout(StringIO()) as result:
+            probe.report_trace(trace[:2])
+            probe.report_trace(trace[2:4])
+        self.assertNotIn("1->0 observed 1", result.getvalue())
+        trace[-1][1]["R"] = row(2)
+        with redirect_stdout(StringIO()), self.assertRaisesRegex(RuntimeError, "R BDLOG_VMON_LOW_FLAG"):
+            probe.report_trace(trace)
+
     def test_trace_feedback_windows(self):
         windows = [(2 + i * 4, 4 + i * 4) for i in range(len(probe.PHASES))]
         def pair(low):

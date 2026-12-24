@@ -168,7 +168,7 @@ def check_cspl_controls(data):
         body = data[pos:pos+size]
         pos += size
         label, cursor = wmfw_string(body, 0, 1)
-        _, cursor = wmfw_string(body, cursor, 1)
+        full_name, cursor = wmfw_string(body, cursor, 1)
         _, cursor = wmfw_string(body, cursor, 2)
         if cursor + 8 != size:
             raise ValueError("Invalid CSPL control footer")
@@ -176,6 +176,10 @@ def check_cspl_controls(data):
         key = label.decode("ascii")
         if not key or "\0" in key or key in seen:
             raise ValueError("Invalid or duplicate CSPL control name")
+        if key.startswith("BDLOG_") and key in CSPL_CONTROLS:
+            expected = b"CSPL_THRESHOLDLOGGER_XM_STRUCT_" + label.removeprefix(b"BDLOG_")
+            if full_name != expected:
+                raise ValueError(f"Unexpected threshold logger field {key}")
         seen.add(key)
         if memory == 5:  # WMFW_ADSP2_XM, one 24-bit word per four bytes
             end = offset + length // 4
@@ -256,6 +260,9 @@ def program_memory(blob, protection):
     # driver supplies only the three factory words and relies on ambient.
     initial = {"CSPL_ENABLE": 1, "CAL_AMBIENT": 23, "CAL_R": 0,
                "CAL_STATUS": 0, "CAL_CHECKSUM": 0, "CAL_SET_STATUS": 0}
+    # Check the image before startup. The DSP can set even the low flag
+    # before the first live read. Never clear a running logger here.
+    initial.update({name: 0 for name in CSPL_CONTROLS if name.startswith("BDLOG_")})
     for name, value in initial.items():
         if xm.get(XM_BASE + CSPL_CONTROLS[name][0]) != value:
             raise ValueError(f"Unexpected initial CSPL field {name}")

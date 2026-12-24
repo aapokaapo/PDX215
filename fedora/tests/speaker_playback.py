@@ -112,6 +112,22 @@ def trace_dsp(stop, trace):
             stop.wait(0.1 - (end - start))
 
 
+def report_vmon_changes(side, trace, values):
+    """Report observed edges within one trace, never across PCM restarts."""
+    require(all(v in (0, 1) for v in values), "Unexpected " + side + " " + VMON_FLAG)
+    print(f"{side} VMON low first {values[0]} last {values[-1]}")
+    for before, after in ((0, 1), (1, 0)):
+        changes = [i for i in range(1, len(values))
+                   if values[i-1] == before and values[i] == after]
+        detail = ""
+        if changes:
+            i = changes[0]
+            prev = (trace[i-1][0] - trace[0][0]) * 1000
+            now = (trace[i][0] - trace[0][0]) * 1000
+            detail = f", first adjacent sample times {prev:.1f}/{now:.1f} ms"
+        print(f"{side} VMON low {before}->{after} observed {len(changes)}{detail}")
+
+
 def report_trace(trace, windows=None):
     require(len(trace) >= 2, "Incomplete trace")
     gaps = [b[0] - a[0] for a, b in zip(trace[:-1], trace[1:], strict=True)]
@@ -122,6 +138,8 @@ def report_trace(trace, windows=None):
             values = [pair[side][i] for _, pair in trace]
             print(side, name, "raw", min(values), max(values),
                   "nonzero", sum(v != 0 for v in values))
+            if name == VMON_FLAG:
+                report_vmon_changes(side, trace, values)
     if windows is None:
         return
     require(len(windows) == len(PHASES), "Incomplete phase timing")

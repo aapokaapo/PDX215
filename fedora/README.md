@@ -432,7 +432,14 @@ The normal playback checks continue. An unreadable field, protection
 event, stalled heartbeat or overdue trace aborts the test.
 
 The summary gives elapsed time, sample gaps, raw ranges and nonzero
-counts. For each phase it also counts nonzero voltage monitor flags
+counts. Each trace reports the first and last voltage monitor flag on
+each side and counts observed changes in both directions. The first
+change in each direction shows the two sample times relative to the
+first pair. The report never compares flags across separate traces.
+A constant flag cannot distinguish a retained event from a continuing
+condition. Do not clear the logger to test this.
+
+For each phase the report also counts nonzero voltage monitor flags
 per channel during the second half of the host feed. The test excludes
 boundary reads and requires at least five pairs per window. Playback
 buffering and sequential reads limit timing precision.

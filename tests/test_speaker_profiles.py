@@ -76,7 +76,8 @@ def control(name, offset, flags, memory=5, kind=4, length=4):
         data = len(text).to_bytes(width, "little") + text
         return data + bytes(-len(data) % 4)
 
-    body = (field(name) + field(b"test." + name) + field(b"description", 2)
+    full = b"CSPL_THRESHOLDLOGGER_XM_STRUCT_" + name[6:] if name.startswith(b"BDLOG_") else b"test." + name
+    body = (field(name) + field(full) + field(b"description", 2)
             + struct.pack("<HHI", kind, flags, length))
     return struct.pack("<HHI", offset, memory, len(body)) + body
 
@@ -116,7 +117,7 @@ def program(prot, change=None):
     if change is not None:
         words[change] ^= 1
     first = block(0x94, words)
-    last = block(0xd4, [0, 0, 0xabcdef, 0, 0, 0, 0, 1, 0, 0, 0x7fffff, 0x123456])
+    last = block(0xd4, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x7fffff, 0x123456])
     return header, layout, first, last, block
 
 
@@ -251,12 +252,27 @@ class SpeakerProfiles(unittest.TestCase):
                 with self.subTest(prot=prot, field=field), self.assertRaisesRegex(ValueError, field):
                     program_memory(b"".join(program(prot, offset)[:4]), prot)
 
+    def test_threshold_logger_identity_and_startup(self):
+        for prot in (True, False):
+            header, layout, first, last, block = program(prot)
+            prefix = header + layout + first
+            for index, field in enumerate(("MAX_TEMP", "MAX_EXC", "OVER_TEMP_COUNT",
+                                           "OVER_EXC_COUNT", "ABNORMAL_MUTE", "VMON_LOW_FLAG")):
+                with self.subTest(prot=prot, field=field):
+                    full = b"CSPL_THRESHOLDLOGGER_XM_STRUCT_" + field.encode()
+                    with self.assertRaisesRegex(ValueError, "threshold logger"):
+                        program_memory(prefix.replace(full, full[:-1] + b"?") + last, prot)
+                    words = [0]*12
+                    words[2 + index] = 1
+                    with self.assertRaisesRegex(ValueError, "initial CSPL field BDLOG_" + field):
+                        program_memory(prefix + block(0xd4, words), prot)
+
     def test_packed_protection_defaults(self):
         header, layout, first, last, block = program(True)
         image = header + layout + first + last
         self.assertEqual(protection_defaults(image), {
             "CSPL_ENABLE": 1, "CSPL_TEMPERATURE": 0x50102, "CAL_AMBIENT": 23,
-            "BDLOG_MAX_TEMP": 0xabcdef, "BDLOG_VMON_LOW_FLAG": 1,
+            "BDLOG_MAX_TEMP": 0, "BDLOG_VMON_LOW_FLAG": 0,
             "ATTENUATION": 0x7fffff, "SPK_OUTPUT_POWER": 0x123456})
         for bad in (image[:-1], image + b"x", image + last, header + layout + first,
                     header + first + last, image + block(1, [0]*4),
