@@ -2,7 +2,7 @@
 """Opt-in stereo playback checks for a provisioned PDX215."""
 import argparse
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 import ctypes as ct
 from hashlib import sha256
 import math
@@ -99,13 +99,18 @@ def sample(previous, index=20, ramp=False):
         return read_pair(word, previous, METRICS)
 
 
-def trace_dsp(stop, trace):
+def trace_dsp(stop, trace, logger=None):
     # No RTLOG setup or writes. Time the pairs independently of aplay buffering.
     previous = None
     with dsp_words() as word:
         while not stop.is_set():
             start = time.monotonic()
             previous = read_pair(word, previous, TRACE_FIELDS)
+            if logger is not None:
+                for side in "LR":
+                    low = previous[side][1 + TRACE_FIELDS.index(VMON_FLAG)]
+                    require(low in (0, 1), "Invalid VMON flag")
+                    previous[side] += logger(side)
             end = time.monotonic()
             require(end - start < 0.1, "Slow DSP trace read")
             trace.append((end, previous))
@@ -128,7 +133,7 @@ def report_vmon_changes(side, trace, values):
         print(f"{side} VMON low {before}->{after} observed {len(changes)}{detail}")
 
 
-def report_trace(trace, windows=None):
+def report_trace(trace, windows=None, phases=PHASES):
     require(len(trace) >= 2, "Incomplete trace")
     gaps = [b[0] - a[0] for a, b in zip(trace[:-1], trace[1:], strict=True)]
     print(f"{len(trace)} DSP pairs over {trace[-1][0] - trace[0][0]:.2f} s,"
@@ -142,16 +147,16 @@ def report_trace(trace, windows=None):
                 report_vmon_changes(side, trace, values)
     if windows is None:
         return
-    require(len(windows) == len(PHASES), "Incomplete phase timing")
+    require(len(windows) == len(phases), "Incomplete phase timing")
     print("Host feed windows, BDLOG_VMON_LOW_FLAG nonzero / readings")
     print("Raw ranges and samples outside each channel's initial quiet range")
     flag = 1 + TRACE_FIELDS.index(VMON_FLAG)
     baseline = {}
-    for index, (phase, (start, end)) in enumerate(zip(PHASES, windows, strict=True)):
+    for index, (phase, (start, end)) in enumerate(zip(phases, windows, strict=True)):
         # A trace read takes <100 ms. Exclude reads spanning either
         # boundary. These are host observations, not DAC timestamps.
         pairs = [pair for t, pair in trace if start + 0.1 < t < end]
-        require(len(pairs) >= 5, "Insufficient trace coverage for " + phase)
+        require(len(pairs) >= 5, f"Insufficient trace coverage for {phase}")
         for side in "LR":
             count = sum(pair[side][flag] != 0 for pair in pairs)
             print(phase, side, f"{count}/{len(pairs)}")
@@ -537,7 +542,7 @@ def check_step(readings):
 
 
 def playback(player, pool, seconds, *, compare=False, readings=None, trace=None, stop=None,
-             windows=None, headroom=None, guard=None, hold=False, mic_pool=None):
+             windows=None, headroom=None, guard=None, hold=False, mic_pool=None, logger=None):
     levels = readings is not None
     require(not (levels and compare), "Conflicting test modes")
     require(not hold or compare, "Sustained tones require comparison")
@@ -551,7 +556,8 @@ def playback(player, pool, seconds, *, compare=False, readings=None, trace=None,
         sequence = VOLUME_PHASES
     elif headroom is not None:
         require(headroom in (17, 20), "Unexpected speaker level")
-        require(levels and trace is None, "Headroom requires microphone measurements")
+        require(levels and (trace is None or logger is not None),
+                "Headroom requires microphone measurements")
         patterns = {peak: tone(peak) for peak in set(INPUT_PEAKS)}
         patterns["quiet"] = patterns[0]
         sequence = INPUT_PEAKS
@@ -576,8 +582,8 @@ def playback(player, pool, seconds, *, compare=False, readings=None, trace=None,
         if guard and index:
             guard.require_live()
         if index == 1 and trace is not None:
-            require(compare and stop is not None, "Trace requires comparison")
-            monitor = pool.submit(trace_dsp, stop, trace)
+            require((compare or headroom) and stop is not None, "Trace requires comparison")
+            monitor = pool.submit(trace_dsp, stop, trace, logger)
         if volume_steps and phase != "quiet" and phase != current:
             guard.change(current, phase)
             pending = pool.submit(step_sample, previous, phase)
@@ -881,10 +887,7 @@ def verify_ym(directory, expected, side):
                         f"{side} invalid read or tuning mismatch at YM word {TUNING_START + offset + index}")
 
 
-def verify_preloaded():
-    """Check one preloaded HALO at a time, before its program starts."""
-    check_idle()
-    profiles = installed_tuning()
+def amplifier_maps():
     maps = {}
     for side, chip in (("L", "4-0040"), ("R", "4-0041")):
         node = Path("/sys/bus/i2c/drivers/cs35l41") / chip / "of_node"
@@ -895,6 +898,43 @@ def verify_preloaded():
         require(all((maps[side] / f).is_file() for f in ("range", "registers")),
                 "Missing CS35L41 debugfs registers")
         expect(side + " DSP1 Firmware", "9")
+    return maps
+
+
+def read_logger_words(registers, position, expected, attenuation_pos):
+    """The candidate pair and the separate CSPL attenuation word."""
+    data = os.pread(registers.fileno(), 36, position)
+    match = re.fullmatch(rb"2800128: 00([0-9a-f]{6})\n280012c: 00([0-9a-f]{6})\n", data)
+    require(match is not None, "Invalid XM logger read")
+    value, reference = (int(raw, 16) for raw in match.groups())
+    require(reference == expected, "XM reference differs from installed tuning")
+    # ATTENUATION lacks the volatile flag. Read the hardware XM view.
+    raw = os.pread(registers.fileno(), 18, attenuation_pos)
+    attenuation = re.fullmatch(rb"2800378: 00([0-9a-f]{6})\n", raw)
+    require(attenuation is not None, "Invalid XM attenuation read")
+    return int(attenuation[1], 16), value, reference
+
+
+@contextmanager
+def logger_reader():
+    # Resolve debugfs positions outside the timed DSP checks.
+    profiles = installed_tuning()
+    with ExitStack() as stack:
+        sources = {}
+        for side, directory in amplifier_maps().items():
+            ranges = (directory / "range").read_text()
+            position = register_position(ranges, 0x02800128, 2)
+            attenuation_pos = register_position(ranges, 0x02800378, 1)
+            registers = stack.enter_context((directory / "registers").open("rb", buffering=0))
+            sources[side] = registers, position, profiles[side][621], attenuation_pos
+        yield lambda side: read_logger_words(*sources[side])
+
+
+def verify_preloaded():
+    """Check one preloaded HALO at a time, before its program starts."""
+    check_idle()
+    profiles = installed_tuning()
+    maps = amplifier_maps()
     with (cleanup_on_exit(), locked_element("L DSP1 Preload Switch") as left,
           locked_element("R DSP1 Preload Switch") as right):
         require(left[0]() == right[0]() == 0, "DSP already preloaded")
@@ -997,7 +1037,9 @@ def probe_startup(*, silence_ms=None, reprepare=False, prime=False):
 
 
 def run(seconds, *, compare=False, levels=False, trace_mode=False, headroom=None,
-        volume_steps=False, hold=False):
+        volume_steps=False, hold=False, logger_mode=False):
+    require(not logger_mode or (trace_mode and (compare or headroom == 20)),
+            "Logger requires a level-20 trace")
     check_idle()
     if headroom is not None:
         require(headroom in (17, 20), "Unexpected speaker level")
@@ -1019,14 +1061,15 @@ def run(seconds, *, compare=False, levels=False, trace_mode=False, headroom=None
     # Keep microphone analysis off the DSP reader's Python interpreter.
     # Only the marker amplitudes leave the child. Never fork a live PCM.
     capture = (ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn"))
-               if volume_steps else nullcontext())
-    with (capture as mic_pool, ThreadPoolExecutor(max_workers=2 if levels or trace_mode else 1) as pool,
+               if volume_steps or (logger_mode and headroom) else nullcontext())
+    with (logger_reader() if logger_mode else nullcontext() as logger,
+          capture as mic_pool, ThreadPoolExecutor(max_workers=2 if levels or trace_mode else 1) as pool,
           subprocess.Popen(command, stdin=subprocess.PIPE) as player,
           temporary_volume() if volume_steps else nullcontext() as guard):
         try:
             samples = playback(player, pool, seconds, compare=compare, readings=readings,
                                trace=trace, stop=stop, windows=windows, headroom=headroom,
-                               guard=guard, hold=hold, mic_pool=mic_pool)
+                               guard=guard, hold=hold, mic_pool=mic_pool, logger=logger)
             player.stdin.close()
             require(player.wait(timeout=3) == 0, "Playback failed")
         except BrokenPipeError as error:
@@ -1052,7 +1095,18 @@ def run(seconds, *, compare=False, levels=False, trace_mode=False, headroom=None
     elif levels:
         report_levels(readings, samples)
     if trace_mode:
-        report_trace(trace, windows)
+        phases = INPUT_PEAKS if headroom else PHASES
+        report_trace(trace, windows, phases)
+        if logger_mode:
+            print("XM side seconds absolute_4a absolute_4b VMON_LOW ATTENUATION")
+            for t, pair in trace:
+                for side in "LR":
+                    low = pair[side][1 + TRACE_FIELDS.index(VMON_FLAG)]
+                    print("XM", side, f"{t-trace[0][0]:.4f}", *pair[side][-2:], low, pair[side][-3])
+            for phase, (begin, end) in zip(phases, windows, strict=True):
+                for side in "LR":
+                    values = [pair[side][-2] for t, pair in trace if begin + 0.1 < t < end]
+                    print("XM range", phase, side, min(values), median(values), max(values))
     for side in "LR":
         print(side, "raw ranges")
         for i, name in enumerate(METRICS, 1):
@@ -1071,6 +1125,10 @@ if __name__ == "__main__":
                       help="Observe both DSPs for two seconds without starting playback")
     mode.add_argument("--verify-tuning", action="store_true",
                       help="Compare the preloaded Sony tuning against DSP memory via debugfs")
+    mode.add_argument("--logger-sweep", action="store_true",
+                      help="Monitor XM during the fixed level-20 input sweep with microphone checks")
+    mode.add_argument("--logger-trace", action="store_true",
+                      help="Run the level-20 trace with three additional read-only XM words per side")
     mode.add_argument("--gain-audit", action="store_true",
                       help="Check idle ALSA gain scales and installed protection files without playback")
     mode.add_argument("--silence", type=int, choices=(500, 2000), metavar="{500,2000}",
@@ -1104,10 +1162,13 @@ if __name__ == "__main__":
         probe_startup(silence_ms=2000 if args.reprepare else args.silence,
                       reprepare=args.reprepare, prime=args.prime)
         sys.exit(0)
+    if args.logger_sweep:
+        run(4 * len(INPUT_PEAKS), headroom=20, trace_mode=True, logger_mode=True)
+        sys.exit(0)
     if args.headroom:
         run(4 * len(INPUT_PEAKS), headroom=args.headroom)
         sys.exit(0)
-    compare = args.compare or args.trace or args.hold
+    compare = args.compare or args.trace or args.hold or args.logger_trace
     seconds = 4 * len(LEVEL_PHASES) if args.levels else 4 * len(PHASES) if compare else args.play
-    run(seconds, compare=compare, levels=args.levels, trace_mode=args.trace or args.hold,
-        hold=args.hold)
+    run(seconds, compare=compare, levels=args.levels, trace_mode=args.trace or args.hold or args.logger_trace,
+        hold=args.hold, logger_mode=args.logger_trace)

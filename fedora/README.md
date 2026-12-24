@@ -453,6 +453,33 @@ departures can still hide changes below the DSP's resolution or between
 reads. The Sony descriptors do not specify a conversion to watts or
 degrees Celsius.
 
+### Optional read-only DSP memory traces
+
+Use these diagnostics only on the pinned protection firmware with the
+speaker route idle, level 20 selected and debugfs register reads available.
+Keep the phone away from your ears. Run the comparison first and check
+that both amplifiers return to suspend before starting the sweep.
+
+```sh
+timeout -k 2 44 python3 -IB fedora/tests/speaker_playback.py --logger-trace
+timeout -k 2 52 python3 -IB fedora/tests/speaker_playback.py --logger-sweep
+```
+
+The comparison follows the five playback phases of `--trace`. The sweep
+uses the same fixed input peaks and microphone checks as `--headroom 20`.
+It processes microphone samples in memory in a separate process. Both
+tests require a completed paired DSP read within 100 ms. Neither changes
+the mixer level, loads calibration firmware or clears logger fields.
+
+Each XM row gives the channel, seconds since the first pair, two raw
+words at absolute XM indices 0x4a and 0x4b, the voltage monitor flag
+and the raw CSPL attenuation word. The latter is at CSPL-relative
+offset 0x4a, a different address. The test checks the second absolute
+word against the installed channel tuning. Range rows give minimum,
+median and maximum of the first word for each host feed window.
+Sequential reads and audio buffering limit timing precision. These
+observations do not establish a voltage threshold or a safe gain.
+
 ### Continuous four-second tones
 
 After a successful comparison and return to idle, keep the phone away

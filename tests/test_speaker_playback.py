@@ -434,6 +434,57 @@ class TestSpeakerPlayback(unittest.TestCase):
             probe.trace_dsp(probe.Event(), trace)
         self.assertFalse(trace)
 
+    def test_logger_sweep_windows(self):
+        phases = probe.INPUT_PEAKS
+        windows = [(4*i + 2, 4*i + 4) for i in range(len(phases))]
+        trace = [(start + n/10, {s: (1,) + (0,)*len(probe.TRACE_FIELDS) + (i, 42)
+                                  for s in "LR"})
+                 for i, (start, _) in enumerate(windows) for n in range(2, 20)]
+        with redirect_stdout(StringIO()) as out:
+            probe.report_trace(trace, windows, phases)
+        self.assertEqual(out.getvalue().splitlines().count("4096 L 0/18"), 2)
+        self.assertIn("30720 R 0/18", out.getvalue())
+        with redirect_stdout(StringIO()), self.assertRaisesRegex(RuntimeError, "coverage"):
+            probe.report_trace(trace[:-15], windows, phases)
+        with self.assertRaisesRegex(RuntimeError, "level-20"):
+            probe.run(32, headroom=17, trace_mode=True, logger_mode=True)
+
+    def test_logger_word_checks(self):
+        rows = b"2800128: 000000fa\n280012c: 000000ab\n"
+        with tempfile.TemporaryFile() as f:
+            f.write(b"prefix" + rows + b"2800378: 007fffff\n")
+            f.flush()
+            self.assertEqual(probe.read_logger_words(f, 6, 171, 42), (0x7fffff, 250, 171))
+            with self.assertRaisesRegex(RuntimeError, "reference"):
+                probe.read_logger_words(f, 6, 172, 42)
+            with self.assertRaisesRegex(RuntimeError, "attenuation"):
+                probe.read_logger_words(f, 6, 171, 6)
+            for bad in (rows[:-1], rows[18:]+rows[:18], rows.replace(b"000000fa", b"010000fa"),
+                        rows.replace(b"000000ab", b"XXXXXXXX")):
+                f.seek(0)
+                f.write(bad)
+                f.truncate()
+                f.flush()
+                with self.assertRaisesRegex(RuntimeError, "Invalid XM"):
+                    probe.read_logger_words(f, 0, 171, 42)
+
+    @patch.object(probe, "dsp_words")
+    def test_logger_preserves_pair_and_deadline(self, words):
+        word = words.return_value.__enter__.return_value
+        word.side_effect = lambda name: 2 if name.endswith("CAL_SET_STATUS") else 0
+        trace = []
+        stop = probe.Event()
+        logger = Mock(side_effect=[(7, 1, 3), (7, 2, 3)])
+        with patch.object(stop, "wait", side_effect=lambda delay: stop.set()):
+            probe.trace_dsp(stop, trace, logger)
+        self.assertEqual([trace[0][1][side][-2:] for side in "LR"], [(1, 3), (2, 3)])
+        for error in (OSError("read"), (2, 3)):
+            logger.side_effect = [(1, 3), error]
+            with patch.object(probe.time, "monotonic", side_effect=[1, 1.2]), self.assertRaises(
+                    OSError if isinstance(error, OSError) else RuntimeError):
+                probe.trace_dsp(probe.Event(), trace, logger)
+            self.assertEqual(len(trace), 1)
+
     def test_trace_failure_stops_stream_before_tones(self):
         player = Player()
         with patch.object(probe, "sample", return_value={"L": (1,), "R": (2,)}), \
