@@ -99,15 +99,18 @@ def descriptor(*extra):
 
 
 def program(prot):
-    sizes = (0x5a4, 0x7fc) if prot else (0x524, 0x7f8)
-    header = struct.pack("<4sIHHII", b"WMFW", 40, 0x300, 0x304, *sizes) + bytes(20)
+    sizes = (0x5a4, 0x7fc, 0xf10) if prot else (0x524, 0x7f8, 0xebc)
+    header = struct.pack("<4sIHHIII", b"WMFW", 40, 0x300, 0x304, *sizes) + bytes(16)
 
     def block(offset, words):
         data = pack_words(words)
         return struct.pack("<II", 0x11000000 + offset, len(data)) + data
 
-    layout = block(0, [0, 0, 0, 0x400a4, 0x1b00, 0, 0, 0, 0, 2,
-                       0xcd, 0x1d2f00, 0x94, 0x4e, 0x0e, 0x7e9])
+    layout = block(0, [0, 0, 0, 0x400a4, 0x1b00, 0x204 if prot else 0x174, 13, 0, 0, 2,
+                       0xcd, 0x1d2f00, 0x94, 0x4e, 0x0e, 0x7e9,
+                       0xf20b, 1, 0x154 if prot else 0xe6, 0x8a, 0, 0, 0xbedead, 0])
+    for tag, size in ((0x10000000, sizes[2]*5), (0x12000000, sizes[1]*3)):
+        layout += struct.pack("<II", tag, size) + bytes(size)
     layout += descriptor()
     first = block(0x94, [1, 0, 0, 0, 0x50102, 0, 0, 23])
     last = block(0xd4, [0, 0, 0xabcdef, 0, 0, 0, 0, 1, 0, 0, 0x7fffff, 0x123456])
@@ -168,7 +171,7 @@ class SpeakerProfiles(unittest.TestCase):
         for prot in (True, False):
             image = b"".join(program(prot)[:4])
             self.assertEqual(program_memory(image, prot)[14], 14)
-            for index in (12, 13, 14, 15):
+            for index in range(3, 23):
                 # First region starts at byte 48. Mutate each base and size
                 # independently, including the formerly ignored YM fields.
                 bad = bytearray(image)
@@ -176,6 +179,23 @@ class SpeakerProfiles(unittest.TestCase):
                 bad[48 + (byte ^ 3)] ^= 1
                 with self.assertRaisesRegex(ValueError, "XM layout"):
                     program_memory(bytes(bad), prot)
+
+    def test_packed_program_and_data_regions(self):
+        for prot in (True, False):
+            image = b"".join(program(prot)[:4])
+            for tag, size, other in ((0x10000000, 19280, 18860), (0x12000000, 6132, 6120)):
+                if not prot:
+                    size, other = other, size
+                region = struct.pack("<II", tag, size) + bytes(size)
+                for bad in (b"", region*2, struct.pack("<II", tag+1, size)+bytes(size),
+                            struct.pack("<II", tag, other)+bytes(other)):
+                    with self.assertRaisesRegex(ValueError, "PM or YM"):
+                        program_memory(image.replace(region, bad), prot)
+            for offset in (20, 24):
+                broken = bytearray(image)
+                broken[offset] ^= 1
+                with self.assertRaisesRegex(ValueError, "memory sizes"):
+                    program_memory(broken, prot)
 
     def test_packed_payload_and_unpacked_tail_are_contiguous(self):
         for mode, count in (("prot", 1470), ("cali", 274)):

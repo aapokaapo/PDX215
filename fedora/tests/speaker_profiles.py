@@ -197,9 +197,13 @@ def program_memory(blob, protection):
     if (blob[:8] != b"WMFW\x28\0\0\0" or blob[10:12] != b"\x04\x03"
             or len(blob) < 40):
         raise ValueError("Invalid WMFW header")
-    xm_size, ym_size = struct.unpack_from("<II", blob, 12)
-    if (xm_size, ym_size) != ((0x5a4, 0x7fc) if protection else (0x524, 0x7f8)):
+    sizes = struct.unpack_from("<4I", blob, 12)
+    if sizes != ((0x5a4, 0x7fc, 0xf10, 0) if protection else (0x524, 0x7f8, 0xebc, 0)):
         raise ValueError("Unexpected DSP memory sizes")
+    xm_size, ym_size, pm_size, _ = sizes
+    # Each pinned image has one complete packed program and one packed
+    # Y data region. HALO instructions are 40 bits and Y words are 24 bits.
+    required = {0x10: pm_size * 5, 0x12: ym_size * 3}
     pos = 40
     xm = {}
     found_cspl = False
@@ -229,14 +233,22 @@ def program_memory(blob, protection):
                     raise ValueError("Duplicate CSPL algorithm descriptor")
                 check_cspl_controls(blob[pos:end])
                 found_cspl = True
-        elif kind not in (0xff, 0x12, 0x10, 0xf2):
+        elif kind in (0x10, 0x12):
+            if offset or size != required.pop(kind, None):
+                raise ValueError("Unexpected packed PM or YM region")
+        elif kind != 0xff:
             raise ValueError("Unexpected WMFW region")
         pos = end
+    if required:
+        raise ValueError("Missing packed PM or YM region")
     # Match the codec's HALO and CSPL layout before naming any words.
     # wmfw_halo_alg_hdr stores XM base, XM size, YM base and YM size
     # after the ID and version. Word 13 is the XM size, not the YM base.
-    if ([xm.get(i) for i in (3, 4, 9, 10, 11, 12, 13, 14, 15)]
-            != [0x400a4, 0x1b00, 2, 0xcd, CSPL_VERSION, XM_BASE, CSPL_XM_WORDS, YM_BASE, 0x7e9]):
+    halo_base, logger_base = (0x204, 0x154) if protection else (0x174, 0xe6)
+    if ([xm.get(i) for i in range(3, 23)]
+            != [0x400a4, 0x1b00, halo_base, 13, 0, 0, 2,
+                0xcd, CSPL_VERSION, XM_BASE, CSPL_XM_WORDS, YM_BASE, 0x7e9,
+                0xf20b, 1, logger_base, 0x8a, 0, 0, 0xbedead]):
         raise ValueError("Unexpected XM layout")
     if not found_cspl:
         raise ValueError("Missing CSPL algorithm descriptor")
