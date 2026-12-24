@@ -29,6 +29,48 @@ class Immediate:
 
 
 class TestSpeakerPlayback(unittest.TestCase):
+    @patch.object(probe, "expect")
+    @patch.object(probe, "check_route")
+    def test_prime_one_buffer(self, route, expect):
+        for fault in (None, "writei", "start", "nonblock", "drain", "state"):
+            with self.subTest(fault=fault):
+                lib = Mock()
+                def params(handle, size, period):
+                    size._obj.value = 3840
+                    period._obj.value = 960
+                    return 0
+                lib.snd_pcm_get_params.side_effect = params
+                lib.snd_pcm_state.side_effect = [2, 2 if fault == "start" else 3,
+                                                 3 if fault == "state" else 1]
+                lib.snd_pcm_writei.return_value = 3839 if fault == "writei" else 3840
+                for name in ("nonblock", "drain"):
+                    getattr(lib, "snd_pcm_" + name).return_value = -1 if fault == name else 0
+                if fault:
+                    with self.assertRaises(RuntimeError):
+                        probe.prime_silence(lib, None)
+                    lib.snd_pcm_drop.assert_called_once_with(None)
+                else:
+                    with redirect_stdout(StringIO()):
+                        probe.prime_silence(lib, None)
+                    lib.snd_pcm_drop.assert_not_called()
+                    lib.snd_pcm_drain.assert_called_once_with(None)
+                    route.assert_called_once_with(False)
+                lib.snd_pcm_writei.assert_called_once_with(None, bytes(15360), 3840)
+
+    @patch.object(probe, "expect")
+    def test_prime_rejects_rounded_period_before_write(self, expect):
+        lib = Mock()
+
+        def params(handle, size, period):
+            size._obj.value = 4320
+            period._obj.value = 1440
+            return 0
+
+        lib.snd_pcm_get_params.side_effect = params
+        with self.assertRaisesRegex(RuntimeError, "4320/1440"):
+            probe.prime_silence(lib, None)
+        lib.snd_pcm_writei.assert_not_called()
+
     @staticmethod
     def gain_response(name, index):
         scale = ("-86.00dB,step=2.00dB,mute=1" if name == probe.VOLUME else

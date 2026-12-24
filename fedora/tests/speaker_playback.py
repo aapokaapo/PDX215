@@ -893,8 +893,42 @@ def verify_preloaded():
     print("Both preloads released, no PCM opened, suspended")
 
 
-def probe_startup(*, silence_ms=None, reprepare=False):
+def prime_silence(lib, pcm):
+    """Submit four silent periods near the Sony duration on the already prepared stereo PCM."""
+    # Q6ASM requires multiples of 480 frames. Nearest to Sony 4 x 1024.
+    frames = 3840
+    expect(VOLUME, "20")
+    lib.snd_pcm_writei.argtypes = [ct.c_void_p, ct.c_void_p, ct.c_ulong]
+    lib.snd_pcm_writei.restype = ct.c_long
+    size, period = ct.c_ulong(), ct.c_ulong()
+    lib.snd_pcm_get_params.argtypes = [ct.c_void_p, ct.POINTER(ct.c_ulong), ct.POINTER(ct.c_ulong)]
+    require(lib.snd_pcm_get_params(pcm, ct.byref(size), ct.byref(period)) == 0,
+            "Prime parameters unavailable")
+    require((size.value, period.value) == (frames, 960),
+            f"Unexpected prime buffer/period {size.value}/{period.value}")
+    lib.snd_pcm_nonblock.argtypes = [ct.c_void_p, ct.c_int]
+    lib.snd_pcm_drain.argtypes = [ct.c_void_p]
+    require(lib.snd_pcm_state(pcm) == 2, "Prime requires PREPARED")
+    try:
+        start = time.monotonic()
+        require(lib.snd_pcm_writei(pcm, bytes(frames * 4), frames) == frames,
+                "Incomplete prime write")
+        require(lib.snd_pcm_state(pcm) == 3, "Prime start failed")
+        require(lib.snd_pcm_nonblock(pcm, 0) == 0, "Cannot enable blocking drain")
+        result = lib.snd_pcm_drain(pcm)
+        state = lib.snd_pcm_state(pcm)
+        require(result == 0 and state == 1, f"Prime drain failed ({result}, state {state})")
+        elapsed = time.monotonic() - start
+    except BaseException:
+        lib.snd_pcm_drop(pcm)
+        raise
+    check_route(False)
+    print(f"Submitted {frames} silent frames, start through drain {elapsed * 1000:.1f} ms")
+
+
+def probe_startup(*, silence_ms=None, reprepare=False, prime=False):
     """Observe preparation and optionally start the same PCM with digital silence."""
+    require(not prime or (not reprepare and silence_ms is None), "Conflicting prime mode")
     require(silence_ms in (None, 500, 2000), "Unexpected preparation interval")
     require(not reprepare or silence_ms == 2000, "Reprepare requires two seconds of silence")
     check_idle()
@@ -913,9 +947,14 @@ def probe_startup(*, silence_ms=None, reprepare=False):
         require(lib.snd_pcm_open(ct.byref(pcm), f"hw:{CARD},0".encode(),
                                  playback_stream, nonblock) == 0, "PCM open failed")
         try:
-            require(lib.snd_pcm_set_params(pcm, s16_le, interleaved, 2, RATE, 0, 500000) == 0,
+            require(lib.snd_pcm_set_params(pcm, s16_le, interleaved, 2, RATE, 0,
+                                           80000 if prime else 500000) == 0,
                     "PCM preparation failed")
             cycles = [startup_cycle(lib, pcm, word, silence_ms, None)]
+            if prime:
+                prime_silence(lib, pcm)
+                require(lib.snd_pcm_prepare(pcm) == 0, "PCM reprepare failed")
+                cycles.append(startup_cycle(lib, pcm, word, None, cycles[0][1][-1][1]))
             if reprepare:
                 for _ in range(2):
                     _, _, _, running = cycles[-1]
@@ -928,7 +967,7 @@ def probe_startup(*, silence_ms=None, reprepare=False):
     check_shutdown()
     for index, (first, trace, transition, running) in enumerate(cycles):
         call = "snd_pcm_prepare" if index else "snd_pcm_set_params"
-        if reprepare:
+        if reprepare or prime:
             print("Cycle", index + 1)
         for side, value, elapsed in first:
             print(side, VMON_FLAG, value, f"at {elapsed * 1000:.2f} ms after {call}")
@@ -936,7 +975,7 @@ def probe_startup(*, silence_ms=None, reprepare=False):
         if silence_ms:
             print(f"Silence setup began {transition * 1000:.1f} ms after {call}")
             report_phase(running, "RUNNING, digital silence")
-    print("Submitted digital silence, suspended" if silence_ms else "No PCM frames submitted, suspended")
+    print("Submitted digital silence, suspended" if silence_ms or prime else "No PCM frames submitted, suspended")
 
 
 def run(seconds, *, compare=False, levels=False, trace_mode=False, headroom=None,
@@ -1008,6 +1047,8 @@ def run(seconds, *, compare=False, levels=False, trace_mode=False, headroom=None
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--prime", action="store_true",
+                      help="Compare prepared DSPs before and after 3840 silent stereo frames")
     mode.add_argument("--prepare", action="store_true",
                       help="Observe both DSPs for two seconds without starting playback")
     mode.add_argument("--verify-tuning", action="store_true",
@@ -1041,8 +1082,9 @@ if __name__ == "__main__":
     if args.volume_steps:
         run(4 * len(VOLUME_PHASES), volume_steps=True)
         sys.exit(0)
-    if args.prepare or args.silence or args.reprepare:
-        probe_startup(silence_ms=2000 if args.reprepare else args.silence, reprepare=args.reprepare)
+    if args.prime or args.prepare or args.silence or args.reprepare:
+        probe_startup(silence_ms=2000 if args.reprepare else args.silence,
+                      reprepare=args.reprepare, prime=args.prime)
         sys.exit(0)
     if args.headroom:
         run(4 * len(INPUT_PEAKS), headroom=args.headroom)

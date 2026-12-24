@@ -346,6 +346,22 @@ rose in all three preparations and fell during zero-input playback.
 The right word stayed constant. The change can recur within one
 session. Compare measurements at the same point in the same cycle.
 
+### Short silent startup comparison
+
+With the same idle speaker route and volume at 20, run this opt-in check.
+
+```sh
+timeout -k 2 22 python3 -B fedora/tests/speaker_playback.py --prime
+```
+
+The test compares two seconds of muted DSP readings before and after a
+single silent buffer on the same PCM. Q6ASM requires periods in multiples
+of 480 frames. The test uses four 960-frame periods at 48 kHz (80 ms)
+and rejects other geometries before writing. It verifies mute after drain
+and suspension after close. The readings exclude the playback interval.
+The two trials on a PDX215 showed no lasting change in either low-voltage
+flag. Raw temperature words have no verified conversion to coil temperature.
+
 ### Monitored playback test
 
 On a provisioned phone with the speaker route selected, wait for both
