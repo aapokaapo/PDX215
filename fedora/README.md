@@ -504,6 +504,24 @@ median and maximum of the first word for each host feed window.
 Sequential reads and audio buffering limit timing precision. These
 observations do not establish a voltage threshold or a safe gain.
 
+### Muted thermal diagnostics
+
+With the same idle, firmware, volume and debugfs prerequisites, prepare
+the speaker route without submitting PCM frames. Run one command at a
+time and confirm both amplifiers suspend after each check.
+
+```sh
+timeout -k 2 14 python3 -IB fedora/tests/speaker_playback.py --thermal-prepare 2
+timeout -k 2 32 python3 -IB fedora/tests/speaker_playback.py --thermal-map 20
+```
+
+Both modes accept 2 or 20 seconds. The first compares temperature
+controls with DSP memory. The second also samples intermediate slots
+around each read and compares S41 with squared estimates from S13 and
+S14. S42 is reported relative to the selected calibration code. The
+samples are sequential and the model uses raw DSP units. Agreement
+does not establish coil temperature or limiter operation under load.
+
 ### Continuous four-second tones
 
 After a successful comparison and return to idle, keep the phone away

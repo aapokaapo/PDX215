@@ -167,14 +167,28 @@ class TestSpeakerPlayback(unittest.TestCase):
         self.assertEqual(lib.snd_ctl_elem_write.call_count, 2)
         lib.snd_ctl_close.assert_called_once()
 
+    def test_preload_logger(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory/"range").write_text("2800000-280037c\n")
+            rows = [f"{0x2800000+4*i:07x}: 00000000\n" for i in range(0xe0)]
+            for index in (None, 0x98, 0xd6, 0xdb, 0xdf):
+                data = rows.copy()
+                if index:
+                    data[index] = data[index].replace(": 00000000", ": 00000001")
+                (directory/"registers").write_text("".join(data))
+                with self.assertRaisesRegex(RuntimeError, "preload") if index else nullcontext():
+                    probe.verify_idle_logger(directory, "L")
+
     @patch.object(probe, "check_idle")
     @patch.object(probe, "installed_tuning", return_value={"L": (), "R": ()})
     @patch.object(probe, "expect")
     @patch.object(probe.Path, "is_file", return_value=True)
     @patch.object(probe, "check_shutdown")
+    @patch.object(probe, "verify_idle_logger")
     @patch.object(probe, "verify_ym")
     @patch.object(probe, "locked_element")
-    def test_preload_cleanup(self, lock, verify, shutdown, *unused):
+    def test_preload_cleanup(self, lock, verify, logger, shutdown, *unused):
         for busy, failure in ((True, None), (False, None), (False, OSError()), (False, SystemExit())):
             left, right = Mock(), Mock()
             lock.side_effect = [nullcontext((lambda: 0, left)), nullcontext((lambda: busy, right))]
@@ -246,18 +260,21 @@ class TestSpeakerPlayback(unittest.TestCase):
         pcm = load.return_value
         pcm.snd_pcm_open.return_value = pcm.snd_pcm_set_params.return_value = 0
         pcm.snd_pcm_state.return_value = 2
-        phase.side_effect = [RuntimeError("prepare guard"), [(2, {"L": (7,), "R": (6,)})],
+        phase.side_effect = [RuntimeError("prepare guard"), RuntimeError("long guard"), [(2, {"L": (7,), "R": (6,)})],
                              RuntimeError("running guard")]
         with self.assertRaisesRegex(RuntimeError, "prepare guard"):
             probe.probe_startup(silence_ms=500)
         self.assertEqual(phase.call_args.kwargs["duration_ms"], 500)
+        with self.assertRaisesRegex(RuntimeError, "long guard"):
+            probe.probe_startup(silence_ms=20000)
+        self.assertEqual(phase.call_args.kwargs["duration_ms"], 20000)
         writer.assert_not_called()
         pcm.snd_pcm_drop.assert_not_called()
         with self.assertRaisesRegex(RuntimeError, "running guard"):
             probe.probe_startup(silence_ms=2000)
         self.assertEqual(phase.call_args.args[4], {"L": (7,), "R": (6,)})
         pcm.snd_pcm_drop.assert_called_once()
-        self.assertEqual(pcm.snd_pcm_close.call_count, 2)
+        self.assertEqual(pcm.snd_pcm_close.call_count, 3)
 
     @patch.object(probe, "check_idle")
     @patch.object(probe, "check_shutdown")
@@ -463,6 +480,99 @@ class TestSpeakerPlayback(unittest.TestCase):
             probe.report_trace(trace[:-15], windows, phases)
         with self.assertRaisesRegex(RuntimeError, "level-20"):
             probe.run(32, headroom=17, trace_mode=True, logger_mode=True)
+
+    def test_thermal_slots(self):
+        slots = (3, 38, 13, 14, 15, 18, 43, 46, 44, 47, 22, 23, 47, 44, 46, 43, 41, 42, 13)
+        positions = {i: 18*i for i in slots}
+        positions["selected"] = 999
+        data = [1535415, 0xfb0000, 123, 456, 0xfffffd, 12, 3, 6, 0, 0,
+                327686, 327680, 0, 0, 8, 4, 10, 8996, 9000, 127]
+        reader = Mock(side_effect=data)
+        self.assertEqual(probe.thermal_slots(reader, positions),
+                         (327686, 327680, 1535415, -327680, 123, 456, -3, 12,
+                          3, 6, 0, 0, 0, 0, 8, 4, 10, -4, 127))
+        self.assertEqual(reader.call_args_list,
+                         [call(18*i, 0x02801550 + 4*i) for i in slots[:-1]] +
+                         [call(999, 0x02800278), call(18*13, 0x02801550 + 4*13)])
+        for index, value in ((0, 0), (1, 327680), (2, 1 << 24), (15, -1), (17, 0), (18, 65536)):
+            bad = data.copy()
+            bad[index] = value
+            with self.assertRaises(RuntimeError):
+                probe.thermal_slots(Mock(side_effect=bad), positions)
+        with self.assertRaises(RuntimeError):
+            probe.probe_startup(mapped=True)
+
+    def test_mapped_temperature_matches(self):
+        row = ["L", 1, 327686, 327688, 327690, 327680, 327678, 327680, 1, 0,
+               123, 1535415, -327680, 123, 456, -3, 12, 3, 6, 0, 0, -2, -1, 8, 4]
+        self.assertEqual(probe.mapped_temperature_matches(row), (True, True, True))
+        for index, value, lost in ((2, 327690, 0), (23, 6, 1), (24, 3, 1),
+                                   (21, 0, 2), (22, 0, 2)):
+            changed = row.copy()
+            changed[index] = value
+            expected = [True]*3
+            expected[lost] = False
+            self.assertEqual(probe.mapped_temperature_matches(changed), tuple(expected))
+
+    def test_thermal_drive(self):
+        self.assertAlmostEqual(probe.thermal_drive_estimate(2200), 10.1778, places=4)
+        self.assertAlmostEqual(probe.thermal_drive_estimate(550), 0.6361, places=4)
+        rows = [[side] + [0]*12 + [v, 180] + [0]*10 + [value, -4, v]
+                for side, v, value in (("L", 2200, 10), ("R", 550, 0))]
+        with redirect_stdout(StringIO()) as out:
+            probe.report_thermal_drive(rows)
+        self.assertIn("L S41 median 10, nonzero 1/1", out.getvalue())
+        self.assertIn("R S41 median 0, nonzero 0/1", out.getvalue())
+        self.assertIn("S42 minus selected -4..-4", out.getvalue())
+
+    def test_thermal_pair(self):
+        refs = (100, 200, 300, 400, 500, 2129920, 2132)
+        rows = b"280026c: 00000017\n"
+        rows += b"".join(f"{0x2801560+i*4:07x}: {value:08x}\n".encode()
+                         for i, value in enumerate(refs))
+        rows += b"28015a8: 00050002\n28015ac: 00050000\n"
+        with tempfile.TemporaryFile() as f:
+            def check(data, expected=refs):
+                f.seek(0)
+                f.write(data)
+                f.truncate()
+                f.flush()
+                return probe.thermal_pair(f, 8*18, 18, expected, 0)
+
+            self.assertEqual(check(rows), (327682, 327680))
+            for i in range(len(refs)):
+                with self.assertRaisesRegex(RuntimeError, "reference"):
+                    check(rows, refs[:i] + (refs[i]+1,) + refs[i+1:])
+            with self.assertRaisesRegex(RuntimeError, "CAL_AMBIENT"):
+                check(rows.replace(b"00000017", b"0000001a"))
+            for bad in (rows[:-1], rows.replace(b"00050002", b"01050002"),
+                        rows.replace(b"28015ac", b"28015a8"), rows.replace(b"2801564", b"2801568")):
+                with self.assertRaises(RuntimeError):
+                    check(bad)
+
+    @patch.object(probe, "check_route")
+    @patch.object(probe, "read_pair")
+    @patch.object(probe.time, "sleep")
+    @patch.object(probe.time, "monotonic", return_value=0)
+    def test_muted_thermal_trace(self, clock, sleep, pair, route):
+        lib = Mock()
+        lib.snd_pcm_state.return_value = 2
+        pair.return_value = {s: (1, 200, 300, 1, 0) for s in "LR"}
+        read = Mock(return_value=(201, 301))
+        rows = probe.thermal_trace(lib, None, lambda key: 202 if "CSPL_" in key else 302, read)
+        self.assertEqual(len(rows), 22)
+        self.assertEqual(rows[-1], ("R", 10, 200, 201, 202, 300, 301, 302, 1, 0, 1))
+        route.assert_called_once_with(False)
+        self.assertEqual(len(probe.thermal_trace(lib, None, lambda key: 0, read, 20)), 202)
+        for low, power in ((2, 0), (1, 1)):
+            pair.return_value["L"] = (1, 200, 300, low, power)
+            with self.assertRaisesRegex(RuntimeError, "muted telemetry"):
+                probe.thermal_trace(lib, None, None, read)
+        lib.snd_pcm_state.return_value = 3
+        with self.assertRaisesRegex(RuntimeError, "PREPARED"):
+            probe.thermal_trace(lib, None, None, read)
+        with self.assertRaisesRegex(RuntimeError, "mute"):
+            probe.probe_startup(thermal=True, silence_ms=500)
 
     def test_logger_word_checks(self):
         rows = b"2800128: 000000fa\n280012c: 000000ab\n"

@@ -1004,6 +1004,18 @@ def logger_reader():
         yield lambda side: read_logger_words(*sources[side])
 
 
+def verify_idle_logger(directory, side):
+    """Check actual preloaded XM before HALO starts, without a logger write."""
+    from fedora.tests.speaker_profiles import CSPL_CONTROLS, XM_BASE
+    ranges = (directory / "range").read_text()
+    with (directory / "registers").open("rb", buffering=0) as registers:
+        for field in ("CSPL_TEMPERATURE", "BDLOG_MAX_TEMP", VMON_FLAG, "SPK_OUTPUT_POWER"):
+            address = 0x02800000 + 4*(XM_BASE + CSPL_CONTROLS[field][0])
+            pos = register_position(ranges, address, 1)
+            require(os.pread(registers.fileno(), 18, pos) == f"{address:07x}: 00000000\n".encode(),
+                    f"{side} unexpected preload {field}")
+
+
 def verify_preloaded():
     """Check one preloaded HALO at a time, before its program starts."""
     check_idle()
@@ -1017,9 +1029,10 @@ def verify_preloaded():
                 try:
                     write(1)
                     verify_ym(maps[side], profiles[side], side)
+                    verify_idle_logger(maps[side], side)
                 finally:
                     write(0)
-                print(side, "1470 protection tuning words matched before DSP start")
+                print(side, "1470 tuning words matched, TEMP, MAX_TEMP, VMON_LOW and POWER zero before DSP start")
         finally:
             check_shutdown()
     print("Both preloads released, no PCM opened, suspended")
@@ -1058,10 +1071,136 @@ def prime_silence(lib, pcm):
     print(f"Submitted {frames} silent frames, start through drain {elapsed * 1000:.1f} ms")
 
 
-def probe_startup(*, silence_ms=None, reprepare=False, prime=False):
+# Candidate runtime slots inferred from the pinned protection tuning.
+# Keep these separate from CSPL-relative control addresses.
+THERMAL_BASE = 0x554
+THERMAL_SLOTS = (3, 38, 13, 14, 15, 18, 43, 46, 44, 47, 22, 23, 47, 44, 46, 43, 41, 42, 13)
+
+
+def thermal_slots(read_at, positions):
+    values = {}
+    out = []
+    for slot in THERMAL_SLOTS:
+        raw = read_at(positions[slot], 0x02800000 + 4*(THERMAL_BASE + slot))
+        require(0 <= raw < 1 << 24, "Invalid runtime slot")
+        value = raw if raw < 1 << 23 else raw - (1 << 24)
+        if slot in (3, 38):
+            require(value == (1535415 if slot == 3 else -327680), "Runtime slot anchor mismatch")
+        if slot == 42:
+            # CAL_R_SELECTED is handset-specific. Never publish either raw code.
+            selected = read_at(positions["selected"], 0x02800278)
+            require(0 < selected <= 65535 and 0 < value <= 65535, "Invalid resistance codes")
+            value -= selected
+        if slot in (22, 23):
+            values[slot] = value
+        else:
+            out.append(value)
+    return values[22], values[23], *out
+
+
+def mapped_temperature_matches(row):
+    """Bracket each candidate temperature with both stages of its input."""
+    (_, _, before, temp, after, _, other, _, _, _, _, _, offset, _, _, _, _,
+     x, a, y, b, b2, y2, a2, x2) = row[:25]
+
+    def inside(value, first, last):
+        return min(first, last) <= value <= max(first, last)
+
+    def matches(value, source, source2, scaled, scaled2):
+        return (inside(value + offset, 2*source, 2*source2) and
+                inside(value + offset, scaled, scaled2))
+
+    return (inside(temp, before, after), matches(temp, x, x2, a, a2),
+            matches(other, y, y2, b, b2))
+
+
+def thermal_drive_estimate(monitor):
+    """Candidate DC response of records 7, 39, 3 and 7, in slot units."""
+    # The lowpass DC gain is 456/57, cancelled by the following Q22 gain.
+    return (monitor * 4404019 / (1 << 22))**2 / (1 << 19)
+
+
+def report_thermal_drive(rows):
+    for side in "LR":
+        samples = [row for row in rows if row[0] == side]
+        estimate = [thermal_drive_estimate((r[13]+r[-1])/2) for r in samples]
+        control = [thermal_drive_estimate(r[14]) for r in samples]
+        actual = [r[-3] for r in samples]
+        delta = [r[-2] for r in samples]
+        print(f"{side} S41 median {median(actual)}, nonzero {sum(v != 0 for v in actual)}/{len(actual)}, "
+              f"candidate square medians S13 {median(estimate):.3f}, S14 {median(control):.3f}, "
+              f"S42 minus selected {min(delta)}..{max(delta)}")
+    print("Sequential muted reads. No current scale or heating inferred.")
+
+
+def thermal_pair(registers, position, anchor_pos, expected, ambient_pos, slots=None):
+    """Verify the live calibration default and seven unpacked tuning words."""
+    def read_at(pos, address):
+        row = os.pread(registers.fileno(), 18, pos)
+        match = re.fullmatch(f"{address:07x}: 00([0-9a-f]{{6}})\n".encode(), row)
+        require(match is not None, "Invalid thermal XM read")
+        return int(match[1], 16)
+
+    require(read_at(ambient_pos, 0x0280026c) == 23, "Unexpected live CAL_AMBIENT")
+    require(len(expected) == 7, "Missing thermal tuning references")
+    for i, value in enumerate(expected):
+        require(read_at(anchor_pos + 18*i, 0x02801560 + 4*i) == value,
+                f"Unexpected thermal tuning reference at XM {0x558+i:#x}")
+    if slots is not None:
+        return thermal_slots(read_at, slots)
+    return read_at(position, 0x028015a8), read_at(position+18, 0x028015ac)
+
+
+@contextmanager
+def thermal_reader(mapped=False):
+    profiles = installed_tuning()
+    with ExitStack() as stack:
+        sources = {}
+        for side, directory in amplifier_maps().items():
+            ranges = (directory / "range").read_text()
+            slots = None
+            if mapped:
+                slots = {i: register_position(ranges, 0x02800000 + 4*(THERMAL_BASE+i), 1)
+                         for i in set(THERMAL_SLOTS)}
+                slots["selected"] = register_position(ranges, 0x02800278, 1)
+            sources[side] = (stack.enter_context((directory / "registers").open("rb", buffering=0)),
+                             register_position(ranges, 0x028015a8, 2),
+                             register_position(ranges, 0x02801560, 7), profiles[side][603:622:3],
+                             register_position(ranges, 0x0280026c, 1), slots)
+        yield lambda side: thermal_pair(*sources[side])
+
+
+def thermal_trace(lib, pcm, word, reader, seconds=2):
+    """Bracket each sequential XM pair with named status reads while muted."""
+    previous = None
+    rows = []
+    origin = time.monotonic()
+    fields = ("CSPL_TEMPERATURE", "BDLOG_MAX_TEMP")
+    require(seconds in (2, 20), "Invalid muted duration")
+    for n in range(seconds*5+1):
+        deadline = origin + n*.2
+        time.sleep(max(0, deadline-time.monotonic()))
+        require(lib.snd_pcm_state(pcm) == 2, "PCM left PREPARED")
+        previous = read_pair(word, previous, fields + (VMON_FLAG, "SPK_OUTPUT_POWER"))
+        for side in "LR":
+            beat, temp, peak, low, power = previous[side]
+            require(low in (0, 1) and power == 0, side + " unexpected muted telemetry")
+            a, b, *extra = reader(side)
+            end, last = (word(side + " DSP1 Protection cd " + field) for field in fields)
+            rows.append((side, n, temp, a, end, peak, b, last, low, power, beat, *extra))
+        require(time.monotonic()-deadline < .1, "Late thermal sample")
+        require(lib.snd_pcm_state(pcm) == 2, "PCM left PREPARED")
+    check_route(False)
+    return rows
+
+
+def probe_startup(*, silence_ms=None, reprepare=False, prime=False, thermal=0, mapped=False):
     """Observe preparation and optionally start the same PCM with digital silence."""
+    require(not mapped or thermal, "Runtime slot trace requires muted preparation")
+    require(not thermal or (not prime and not reprepare and silence_ms is None), "Thermal trace needs mute")
+    require(thermal in (0, 2, 20), "Invalid muted duration")
     require(not prime or (not reprepare and silence_ms is None), "Conflicting prime mode")
-    require(silence_ms in (None, 500, 2000), "Unexpected preparation interval")
+    require(silence_ms in (None, 500, 2000, 20000), "Unexpected preparation interval")
     require(not reprepare or silence_ms == 2000, "Reprepare requires two seconds of silence")
     check_idle()
     lib = ct.CDLL("libasound.so.2")
@@ -1075,14 +1214,18 @@ def probe_startup(*, silence_ms=None, reprepare=False, prime=False):
     # ALSA pcm.h constants. Open the playback endpoint without waiting for clients.
     playback_stream, nonblock, s16_le, interleaved = 0, 1, 2, 3
     pcm = ptr()
-    with dsp_words() as word:
+    with dsp_words() as word, (thermal_reader(mapped) if thermal else nullcontext()) as reader:
         require(lib.snd_pcm_open(ct.byref(pcm), f"hw:{CARD},0".encode(),
                                  playback_stream, nonblock) == 0, "PCM open failed")
         try:
             require(lib.snd_pcm_set_params(pcm, s16_le, interleaved, 2, RATE, 0,
                                            80000 if prime else 500000) == 0,
                     "PCM preparation failed")
-            cycles = [startup_cycle(lib, pcm, word, silence_ms, None)]
+            if thermal:
+                rows = thermal_trace(lib, pcm, word, reader, thermal)
+                cycles = []
+            else:
+                cycles = [startup_cycle(lib, pcm, word, silence_ms, None)]
             if prime:
                 prime_silence(lib, pcm)
                 require(lib.snd_pcm_prepare(pcm) == 0, "PCM reprepare failed")
@@ -1097,6 +1240,18 @@ def probe_startup(*, silence_ms=None, reprepare=False, prime=False):
             result = lib.snd_pcm_close(pcm)
     require(result == 0, "PCM close failed")
     check_shutdown()
+    if thermal:
+        print("Both channels: live CAL_AMBIENT 23, XM 0x558..0x55e match tuning[603:622:3]")
+        extra = ["S42_delta" if i == 42 else f"S{i}" for i in THERMAL_SLOTS if i not in (22, 23)] if mapped else []
+        print("Side sample TEMP XM56a TEMP MAX XM56b MAX LOW POWER HEARTBEAT", *extra)
+        for row in rows:
+            print(*row)
+        if mapped:
+            report_thermal_drive(rows)
+            for side in "LR":
+                hits = [mapped_temperature_matches(row) for row in rows if row[0] == side]
+                counts = [sum(column) for column in zip(*hits, strict=True)]
+                print(f"{side} bracket matches named/S22/S23 {counts} of {len(hits)}")
     for index, (first, trace, transition, running) in enumerate(cycles):
         call = "snd_pcm_prepare" if index else "snd_pcm_set_params"
         if reprepare or prime:
@@ -1209,6 +1364,10 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--prime", action="store_true",
                       help="Compare prepared DSPs before and after 3840 silent stereo frames")
+    mode.add_argument("--thermal-map", type=int, nargs="?", const=2, choices=(2, 20),
+                      help="Bracket muted thermal readings with signed protection runtime slots")
+    mode.add_argument("--thermal-prepare", type=int, nargs="?", const=2, choices=(2, 20),
+                      help="Compare candidate thermal XM words while muted without starting playback")
     mode.add_argument("--prepare", action="store_true",
                       help="Observe both DSPs for two seconds without starting playback")
     mode.add_argument("--verify-tuning", action="store_true",
@@ -1221,7 +1380,7 @@ if __name__ == "__main__":
                       help="Run the level-20 trace with four additional read-only XM words per side")
     mode.add_argument("--gain-audit", action="store_true",
                       help="Check idle ALSA gain scales and installed protection files without playback")
-    mode.add_argument("--silence", type=int, choices=(500, 2000), metavar="{500,2000}",
+    mode.add_argument("--silence", type=int, choices=(500, 2000, 20000),
                       help="Observe preparation for the selected milliseconds, then play two seconds of zeros")
     mode.add_argument("--reprepare", action="store_true",
                       help="Repeat the two-second preparation and silence cycle three times on one PCM")
@@ -1241,6 +1400,9 @@ if __name__ == "__main__":
     mode.add_argument("--headroom", type=int, choices=(17, 20),
                       help="Measure the stereo input sweep with microphones at the selected existing level")
     args = parser.parse_args()
+    if args.thermal_prepare or args.thermal_map:
+        probe_startup(thermal=args.thermal_prepare or args.thermal_map, mapped=bool(args.thermal_map))
+        sys.exit(0)
     if args.gain_audit:
         audit_gains()
         sys.exit(0)
