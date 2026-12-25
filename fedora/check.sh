@@ -8,6 +8,9 @@ echo "Starting VM checks"
 test -d /sys/bus/platform/drivers/camcc-sm8350
 test -d /sys/bus/platform/drivers/i2c-qcom-cci
 echo "Camera clock and CCI drivers registered"
+test -d /sys/bus/i2c/drivers/pm8008
+test -d /sys/bus/platform/drivers/qcom-pm8008-regulator
+echo "PM8008 MFD and regulator drivers registered"
 # The development route must remain opt-in in the standard Fedora guest.
 grep -qx N /sys/module/pmic_glink_altmode/parameters/pdx215_dp
 echo "Experimental Sagami DP routing disabled by default"
