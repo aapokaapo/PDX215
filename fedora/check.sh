@@ -106,4 +106,41 @@ for angle in (0,90):
     for page in range(len(g['tabs'])):
         g['render'](view=page)
 PY
+if [[ ${XPERIA_TEST_SLEEP:-0} == 1 ]]; then
+    # Disposable QEMU virt guest only. Do not select deep sleep or replace an alarm.
+    grep -aq linux,dummy-virt /proc/device-tree/compatible
+    rtc=/sys/class/rtc/rtc0
+    grep -q '^rtc-pl031 ' "$rtc/name"
+    grep -qx enabled "$rtc/device/power/wakeup"
+    if [[ -e /sys/power/pm_test ]]; then
+        grep -Fq '[none]' /sys/power/pm_test
+    fi
+    stats=/sys/power/suspend_stats
+    before=$(cat "$stats/success")
+    rtc_count() {
+        awk '$NF == "rtc-pl031" { for (i=2; $i ~ /^[0-9]+$/; i++) n+=$i; print n+0; exit }' /proc/interrupts
+    }
+    for cycle in 1 2; do
+        count=$(rtc_count)
+        test -n "$count"
+        test -z "$(cat "$rtc/wakealarm")"
+        echo +5 > "$rtc/wakealarm"
+        target=$(cat "$rtc/wakealarm")
+        echo "Armed PL031 for $target"
+        echo freeze > /sys/power/state
+        now=$(cat "$rtc/since_epoch")
+        test "$(rtc_count)" -eq "$((count+1))"
+        if [[ -e /sys/power/pm_wakeup_irq ]]; then
+            irq=$(cat /sys/power/pm_wakeup_irq)
+            grep -E "^[ ]*$irq:.*rtc-pl031" /proc/interrupts
+        fi
+        test "$now" -ge "$target"
+        test "$now" -le "$((target+3))"
+        test -z "$(cat "$rtc/wakealarm")"
+        test "$(cat "$stats/success")" -eq "$((before+cycle))"
+        test "$(cat "$stats/fail")" = 0
+        echo "RTC wake $cycle verified at $now"
+    done
+    echo XPERIA_SLEEP_OK
+fi
 echo XPERIA_CHECK_OK >/dev/ttyAMA0

@@ -45,6 +45,19 @@ The package phase uses networking to install Fedora packages in an ARM64 guest. 
 
 The final guest boots the built kernel and initramfs with a copy of the Fedora filesystem on the selected virtual device. For UFS it uses a synthetic GPT, verifies the sibling partition is read-only and checks that userdata is writable. The guest checks effective SSH settings, logs in as admin over loopback using a temporary key, checks the Cockpit HTTPS endpoint and renders the dashboard. The test key exists only on the disposable copy.
 
+### Test suspend and RTC wake in QEMU
+
+Run `XPERIA_TEST_SLEEP=1 make prepare TARGET=ufs` to add two suspend-to-idle
+cycles to the disposable Fedora test guest. Look for `XPERIA_SLEEP_OK` in
+`out/fedora/check.log`. Each cycle requires a five-second PL031 alarm,
+one new RTC interrupt, a completed suspend and an empty alarm after resume.
+Debug kernels also report the wake IRQ. The check refuses to replace an
+existing alarm. The guest timeout bounds a failed wake.
+
+This tests the kernel and Fedora on QEMU virt. Xperia uses a PMK8350 RTC
+and a different interrupt controller. Keep automatic suspend off until
+the physical device can resume reliably.
+
 ### Test the USB installation path
 
 After `make prepare`, run `make test-install` as a normal user. It uses the target saved in `out/phone/target`. Allow at least 16 GiB of extra disk space, 6 GiB of free RAM and time for a complete write and readback. Emulated SD storage can be particularly slow. For each additional target repeat preparation and the test. No packaged boot image or real storage device is required.

@@ -82,8 +82,11 @@ def boot(fs, phase, *, network=False, extra=(), args='', timeout=2400, target=No
     print('Booting ARM64 VM. Log at',log,flush=True)
     with log.open('wb') as stream:
         run(*cmd,stdin=sp.DEVNULL,stdout=stream,stderr=sp.STDOUT,timeout=timeout)
-    if not success(phase, log.read_bytes()):
+    output = log.read_bytes()
+    if not success(phase, output):
         raise RuntimeError(f'{phase} failed. Inspect {log}')
+    if phase == 'check' and os.environ.get('XPERIA_TEST_SLEEP') == '1' and not success('sleep', output):
+        raise RuntimeError(f'Missing RTC wake results. Inspect {log}')
 
 def copy_root(src,dst):
     run('cp','--reflink=auto','--sparse=always',src,dst)
@@ -143,4 +146,6 @@ TimeoutStartSec=10min
     if phase=='check':
         fs=test_disk(fs,target)
         args+=' systemd.setenv=XPERIA_TEST_TARGET='+target
+        if os.environ.get('XPERIA_TEST_SLEEP') == '1':
+            args+=' systemd.setenv=XPERIA_TEST_SLEEP=1'
     boot(fs,phase,extra=extra,args=args,timeout=780,target=target)
