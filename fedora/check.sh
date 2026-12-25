@@ -4,6 +4,9 @@ set -euo pipefail
 trap 'echo "Guest failure on line $LINENO, status $?" > /dev/ttyAMA0' ERR
 exec >/dev/ttyAMA0 2>&1
 echo "Starting VM checks"
+# The development route must remain opt-in in the standard Fedora guest.
+grep -qx N /sys/module/pmic_glink_altmode/parameters/pdx215_dp
+echo "Experimental Sagami DP routing disabled by default"
 test -x /usr/bin/pdx-nfc
 # Exercise the real Generic Netlink family without a physical radio.
 python3 -I - <<'PY'

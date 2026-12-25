@@ -72,6 +72,19 @@ These checks do not establish bootloader compatibility, real media detection, US
 
 The following results come from a provisioned Xperia 1 III XQ-BC52. The test phone and this project share the pinned kernel revision, Venus patch and VPU firmware digest. The installed kernel configuration and Fedora userspace differ from the current image. Fresh installations on each storage type still need hardware validation.
 
+### USB-C DisplayPort (experimental)
+
+The standard boot command line keeps the experimental 36-byte Sagami
+notification handler in acknowledgement-only mode. The kernel includes
+an opt-in two-lane route for a development build. See the
+[kernel hardware notes](https://github.com/aapokaapo/linux-sony-pdx215/blob/main/docs/hardware.md#experimental-usb-c-displayport)
+for the parameter, supported docks and test sequence. Check the current
+setting with `cat /sys/module/pmic_glink_altmode/parameters/pdx215_dp`.
+The default is `N`. The parameter is read-only after boot.
+
+The dashboard still renders to the internal framebuffer. Detecting a DP
+monitor does not automatically mirror that framebuffer or route audio.
+
 ### NFC reader (experimental)
 
 Run `pdx-nfc` to check registration of the built-in NXP controller on I2C15.
