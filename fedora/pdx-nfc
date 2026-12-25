@@ -1,0 +1,170 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-2.0-only
+"""Inspect the built-in NXP reader or detect a nearby tag once."""
+import argparse
+import errno
+import os
+from pathlib import Path
+import re
+import socket
+import struct
+import sys
+import time
+
+# Linux UAPI linux/{genetlink,netlink,nfc}.h
+GENL_CTRL, GET_FAMILY = 16, 3
+GET_DEVICE, UP, DOWN, START, STOP, GET_TARGET, FOUND = 1, 2, 3, 6, 7, 8, 9
+INDEX, PROTOCOLS, POWERED, INITIATOR = 1, 3, 12, 13
+TAG_PROTOCOLS = 0xde  # Jewel, MIFARE, FeliCa, ISO14443 A/B and ISO15693
+NODE = 'soc@0/geniqup@8c0000/i2c@884000/nfc@28'
+
+
+def controller(sysfs=Path('/sys')):
+    node = sysfs/'firmware/devicetree/base'/NODE
+    if not node.exists():
+        raise RuntimeError('Built-in NFC is absent from the booted device tree')
+    if (node/'compatible').read_bytes() != b'nxp,nxp-nci-i2c\0':
+        raise RuntimeError('Unexpected NFC transport')
+    matches = [int(p.name[3:]) for p in (sysfs/'class/nfc').glob('nfc*')
+               if re.fullmatch('nfc[0-9]+', p.name) and (p/'device/of_node').resolve() == node.resolve()]
+    if len(matches) != 1:
+        raise RuntimeError('Expected one registered NXP controller on I2C15')
+    return matches[0]
+
+
+def attr(key, data):
+    if isinstance(data, int):
+        data = struct.pack('=I', data)
+    return struct.pack('=HH', len(data)+4, key) + data + bytes(-len(data) % 4)
+
+
+def attrs(data):
+    result = {}
+    while data:
+        size, key = struct.unpack_from('=HH', data)
+        if not 4 <= size <= len(data):
+            raise ValueError('Invalid netlink attribute')
+        result[key & 0x3fff] = data[4:size]
+        data = data[(size+3) & ~3:]
+    return result
+
+
+def scalar(data):
+    return struct.unpack('=I', data)[0]
+
+
+class Reader:
+    def __init__(self, sock, index):
+        self.sock, self.index = sock, index
+        self.seq = 0
+        self.found = False
+        self.family = GENL_CTRL
+        info = self.request(GET_FAMILY, attr(2, b'nfc\0'), reply=True)
+        self.family = struct.unpack('=H', info[1])[0]
+        self.groups = [attrs(g) for g in attrs(info[7]).values()]
+
+    def receive(self, deadline):
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError('NFC response timeout')
+            self.sock.settimeout(left)
+            data, peer = self.sock.recvfrom(65536)
+            if peer[0] != 0:
+                continue
+            while data:
+                size, kind, flags, seq, _ = struct.unpack_from('=IHHII', data)
+                if not 20 <= size <= len(data):
+                    raise ValueError('Invalid netlink message')
+                body, data = data[16:size], data[(size+3) & ~3:]
+                if kind == self.family and not seq and body[0] == FOUND:
+                    if scalar(attrs(body[4:])[INDEX]) == self.index:
+                        self.found = True
+                        yield None
+                elif seq == self.seq:
+                    if flags & 0x10:  # NLM_F_DUMP_INTR
+                        raise RuntimeError('NFC target list changed')
+                    if kind in (2, 3):  # NLMSG_ERROR or NLMSG_DONE
+                        code = -struct.unpack_from('=i', body)[0]
+                        if code:
+                            raise OSError(code, os.strerror(code))
+                        yield {}
+                    elif kind == self.family:
+                        yield attrs(body[4:])
+
+    def request(self, cmd, payload=b'', reply=False):
+        self.seq += 1
+        if self.family != GENL_CTRL:
+            payload = attr(INDEX, self.index) + payload
+        flags = 1 if reply else 5  # NLM_F_REQUEST, optionally NLM_F_ACK
+        if cmd == GET_TARGET:
+            flags = 0x301  # NLM_F_REQUEST | NLM_F_DUMP
+        self.sock.sendto(struct.pack('=IHHIIBBH', 20+len(payload), self.family,
+                                     flags, self.seq, 0, cmd, 1, 0) + payload, (0, 0))
+        return next(v for v in self.receive(time.monotonic()+15) if v is not None)
+
+    def state(self):
+        info = self.request(GET_DEVICE, reply=True)
+        if scalar(info[INDEX]) != self.index:
+            raise RuntimeError('NFC controller changed')
+        return info[POWERED] != b'\0', scalar(info[PROTOCOLS]) & TAG_PROTOCOLS
+
+    def scan(self, seconds):
+        powered, mask = self.state()
+        if powered or not mask:
+            raise RuntimeError('Reader already powered or no supported tag protocols')
+        group, = (scalar(g[2]) for g in self.groups if g[1] == b'events\0')
+        self.sock.setsockopt(270, 1, group)  # SOL_NETLINK, NETLINK_ADD_MEMBERSHIP
+        self.request(UP)
+        try:
+            if not self.state()[0]:
+                raise RuntimeError('Reader did not power up')
+            self.found = False
+            self.request(START, attr(INITIATOR, mask))
+            try:
+                if not self.found:
+                    try:
+                        next(v for v in self.receive(time.monotonic()+seconds) if v is None)
+                    except TimeoutError:
+                        pass
+            finally:
+                if not self.found:
+                    try:
+                        self.request(STOP)
+                    except OSError as exc:
+                        if exc.errno != errno.EINVAL or not self.found:
+                            raise
+            if not self.found:
+                return False
+            # nfc_targets_found(NULL, 0) also signals a failed poll. Require
+            # one matching target. Discard any identifiers in the kernel reply.
+            target = self.request(GET_TARGET)
+            if not target or not scalar(target[PROTOCOLS]) & mask:
+                raise RuntimeError('Discovery ended without a confirmed NFC target')
+            return True
+        finally:
+            self.request(DOWN)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--scan', action='store_true', help='enable reader for a single ten-second poll')
+    options = parser.parse_args()
+    index = controller()
+    with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 16) as sock:
+        reader = Reader(sock, index)
+        if not options.scan:
+            powered, mask = reader.state()
+            print(f'nfc{index} registered, powered={powered}, tag mask={mask:#x}')
+            return 0
+        print('Hold a tag near the Xperia for up to ten seconds.', flush=True)
+        found = reader.scan(10)
+        print('NFC target detected' if found else 'No target detected')
+        return 0 if found else 2
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, RuntimeError, ValueError, KeyError, struct.error, IndexError) as error:
+        sys.exit(f'NFC: {error}')

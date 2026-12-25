@@ -4,6 +4,23 @@ set -euo pipefail
 trap 'echo "Guest failure on line $LINENO, status $?" > /dev/ttyAMA0' ERR
 exec >/dev/ttyAMA0 2>&1
 echo "Starting VM checks"
+test -x /usr/bin/pdx-nfc
+# Exercise the real Generic Netlink family without a physical radio.
+python3 -I - <<'PY'
+import errno, runpy, socket
+nfc = runpy.run_path('/usr/bin/pdx-nfc')
+with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 16) as sock:
+    reader = nfc['Reader'](sock, 0)
+    assert any(g[1] == b'events\0' for g in reader.groups)
+    try:
+        reader.state()
+    except OSError as exc:
+        if exc.errno != errno.ENODEV:
+            raise
+    else:
+        raise RuntimeError('Unexpected NFC radio on QEMU virt')
+print('NFC family and missing controller verified')
+PY
 root=$(findmnt -no SOURCE /)
 case "$XPERIA_TEST_TARGET:$root" in
     ufs:/dev/sd?2) test "$(blockdev --getro "${root%2}1")" = 1 ;;

@@ -72,6 +72,24 @@ These checks do not establish bootloader compatibility, real media detection, US
 
 The following results come from a provisioned Xperia 1 III XQ-BC52. The test phone and this project share the pinned kernel revision, Venus patch and VPU firmware digest. The installed kernel configuration and Fedora userspace differ from the current image. Fresh installations on each storage type still need hardware validation.
 
+### NFC reader (experimental)
+
+Run `pdx-nfc` to check registration of the built-in NXP controller on I2C15.
+This only queries the controller state. A registered controller still needs
+a successful power-up and a physical tag test.
+
+With the controller off and no other NFC service using it, run
+`sudo pdx-nfc --scan` and hold a known NFC tag near the phone. The command
+requests initiator mode for up to ten seconds and checks the kernel's
+discovery result. It never prints or saves tag IDs, reads tag contents,
+writes tags, requests secure-element access or downloads firmware.
+It refuses an already powered reader and requests shutdown after the scan.
+Exit status 0 indicates a detected target, 2 means timeout and 1 indicates
+a setup or controller error. Run `pdx-nfc` again to verify power is off.
+
+The QEMU build check verifies Linux NFC family discovery and the missing
+controller response. It cannot verify the phone's wiring or RF performance.
+
 ### Cellular data (experimental)
 
 The kernel includes QRTR, IPA, RMNET and the Qualcomm remote processor driver. The firmware manifest includes the IPA firmware. Bringing up the modem also requires the matching Sony modem firmware, the handset's own calibration and identity data, Sony service support, ModemManager, NetworkManager WWAN and a suitable SIM and APN. The base image does not provision this entire sequence. Never copy identity data between devices.

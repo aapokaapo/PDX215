@@ -40,6 +40,7 @@ install -m755 pdx-keys pdx-led /usr/bin
 install -m755 brightness.sh /usr/bin/pdx-brightness
 install -Dm755 pdx-speaker-calibration /usr/local/libexec/pdx-speaker-calibration
 install -Dm644 pdx_ta.py /usr/local/libexec/pdx_ta.py
+install -Dm755 pdx-nfc /usr/bin/pdx-nfc
 install -Dm755 pdx-rtc /usr/local/libexec/pdx-rtc
 install -Dm644 pdx-rtc-restore.conf /etc/systemd/system/pdx-rtc@restore.service.d/order.conf
 install -m644 pdx-rtc-sync.timer /etc/systemd/system/
