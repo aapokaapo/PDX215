@@ -37,6 +37,11 @@ ip -6 rule list | grep -qw main
 systemctl is-enabled --quiet pdx-wifi.service
 systemctl is-enabled --quiet pdx-bluetooth.service
 test -x /usr/local/libexec/pdx-bluetooth
+test -x /usr/local/libexec/pdx-speaker-calibration
+test -s /usr/local/libexec/pdx_ta.py
+test -s /etc/wireplumber/wireplumber.conf.d/51-pdx-audio.conf
+systemctl is-enabled --quiet pdx-speaker-calibration.service
+test ! -e /run/pdx-speakers/ready
 test -x /usr/local/bin/pdx-speaker-status
 test -x /usr/local/bin/pdx-speaker-volume
 test -x /usr/bin/btmgmt

@@ -24,6 +24,31 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def speaker_firmware():
+    """Only Sony protection images. None of these files contain TA records."""
+    hashes = {
+        "wmfw": "beb2cd753ac109e568f01213161ccfdab04ad527456b8ee6e2e55c80560f88ba",
+        "L": "a8024721cca0e67d662596e0cfc5bb7a0eb10bc5d8f2529e4a5ac4014e95bb82",
+        "R": "069ffe5ea84abf135f221bcf05c660e84743a72b62d4a9fbbf3a06ab19236076",
+    }
+    return {
+        f"cirrus/cs35l41-dsp1-spk-prot-sony-pdx215-{side.lower()}.{ext}":
+        (f"{side}-cs35l41-dsp1-spk-prot.{ext}", hashes["wmfw" if ext == "wmfw" else side])
+        for side in "LR" for ext in ("wmfw", "bin")
+    }
+
+
+def read_speakers(cmd, android):
+    pair = {}
+    for dest, (source, sha) in speaker_firmware().items():
+        data = read_firmware(cmd, android, source if android else dest)
+        if not data or digest(data) != sha:
+            print("No matching stereo protection set. Skipping speaker import.")
+            return {}
+        pair[dest] = data
+    return pair
+
+
 def firmware():
     entries = {}
     for line in (HERE / "firmware.sha256").read_text().splitlines():
@@ -241,6 +266,9 @@ def collect(cmd, android, include_fw, output):
             except ValueError as exc:
                 print("Rejected:", path, exc)
                 incomplete.append(path)
+    if include_fw and not incomplete:
+        for path, content in read_speakers(cmd, android).items():
+            save("lib/firmware/" + path, content)
     if records:
         save("SHA256SUMS", "".join(records).encode())
         print(out)

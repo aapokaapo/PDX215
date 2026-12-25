@@ -602,6 +602,9 @@ def channel(peak):
 data = dict(state='running',channels=dict(L=channel(20166),R=channel(32830)))
 active = g['decode_speakers'](data,0)
 assert active==('Käynnissä',[('Kalibroitu',20166),('Kalibroitu',32830)])
+data['channels']['R']['events']['BDLOG_OVER_EXC_COUNT']=1
+warning = g['decode_speakers'](data,0)
+assert warning[0]==warning[1][1][0]=='Liikevaroitus'
 data['state']='fault'
 data['channels']['R']['events']['CSPL_ERRORNO']=1
 fault = g['decode_speakers'](data,1)

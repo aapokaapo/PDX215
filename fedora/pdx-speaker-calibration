@@ -1,0 +1,104 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: GPL-2.0-only
+"""Load only this phone's supported calibration into volatile device state."""
+from contextlib import ExitStack
+import ctypes as C
+import hashlib
+from pathlib import Path
+import resource
+import runpy
+import sys
+import time
+
+ta = runpy.run_path(str(Path(__file__).with_name('pdx_ta.py')))
+require = ta['require']
+FW = {
+    'wmfw': 'beb2cd753ac109e568f01213161ccfdab04ad527456b8ee6e2e55c80560f88ba',
+    'L': 'a8024721cca0e67d662596e0cfc5bb7a0eb10bc5d8f2529e4a5ac4014e95bb82',
+    'R': '069ffe5ea84abf135f221bcf05c660e84743a72b62d4a9fbbf3a06ab19236076',
+}
+
+
+def verify_amplifiers():
+    require(Path('/sys/module/firmware_class/parameters/path').read_text().strip() in ('', '/run/pdx-firmware')
+            and not Path('/run/pdx-firmware/cirrus').exists(), 'Unexpected firmware override')
+    for side, addr in [('L', '0040'), ('R', '0041')]:
+        nodes = [p for p in Path('/sys/bus/i2c/devices').glob('*-' + addr)
+                 if (p/'name').read_text().strip() == 'cs35l41']
+        require(len(nodes) == 1, 'Unexpected amplifier count')
+        node = nodes[0]/'of_node'
+        require((node/'sound-name-prefix').read_bytes() == side.encode() + b'\0' and
+                (node/'cirrus,subsystem-id').read_bytes() == b'sony-pdx215\0', 'Channel mismatch')
+        for ext, digest in [('wmfw', FW['wmfw']), ('bin', FW[side])]:
+            path = Path('/usr/lib/firmware/cirrus', f'cs35l41-dsp1-spk-prot-sony-pdx215-{side.lower()}.{ext}')
+            require(hashlib.sha256(path.read_bytes()).hexdigest() == digest, 'Unverified speaker firmware')
+
+
+def speakers(fields):
+    data = ta['calibration_words'](fields)
+    verify_amplifiers()
+    alsa = C.CDLL('libasound.so.2')
+    handle, info, value = C.c_void_p(), C.c_void_p(), C.c_void_p()
+
+    def control(side, name, kind, count):
+        label = f'{side} DSP1 {name}'.encode()
+        for obj, prefix in [(info, 'info'), (value, 'value')]:
+            getattr(alsa, f'snd_ctl_elem_{prefix}_clear')(obj)
+            getattr(alsa, f'snd_ctl_elem_{prefix}_set_interface')(obj, 2)  # MIXER
+            getattr(alsa, f'snd_ctl_elem_{prefix}_set_name')(obj, label)
+        require(alsa.snd_ctl_elem_info(handle, info) == 0 and
+                alsa.snd_ctl_elem_info_get_type(info) == kind and
+                alsa.snd_ctl_elem_info_get_count(info) == count, 'ALSA control mismatch')
+
+    def switch(side, on=None):
+        control(side, 'Preload Switch', 1, 1)
+        if on is not None:
+            alsa.snd_ctl_elem_value_set_boolean(value, 0, C.c_long(on))
+            require(alsa.snd_ctl_elem_write(handle, value) >= 0, 'DSP preload failed')
+        require(alsa.snd_ctl_elem_read(handle, value) == 0, 'DSP switch unreadable')
+        return bool(alsa.snd_ctl_elem_value_get_boolean(value, 0))
+
+    def select_record(side):
+        control(side, 'Calibration', 4, 12)  # BYTES
+        require(alsa.snd_ctl_elem_info_is_writable(info) and
+                not alsa.snd_ctl_elem_info_is_readable(info) and
+                alsa.snd_ctl_elem_info_is_volatile(info), 'Expected write-only calibration')
+
+    with ExitStack() as stack:
+        require(alsa.snd_ctl_open(C.byref(handle), b'hw:XperiaPDX215', 0) == 0, 'Sound card unavailable')
+        stack.callback(alsa.snd_ctl_close, handle)
+        for obj, prefix in [(info, 'info'), (value, 'value')]:
+            require(getattr(alsa, f'snd_ctl_elem_{prefix}_malloc')(C.byref(obj)) == 0)
+            stack.callback(getattr(alsa, f'snd_ctl_elem_{prefix}_free'), obj)
+        for side in 'LR':
+            require(not switch(side), 'DSP preload already owned')
+            control(side, 'Firmware', 3, 1)
+            require(alsa.snd_ctl_elem_read(handle, value) == 0 and
+                    alsa.snd_ctl_elem_value_get_enumerated(value, 0) == 9, 'Protection required')
+            select_record(side)
+        for side in 'LR':
+            try:
+                require(switch(side, True), 'DSP preload did not latch')
+                select_record(side)
+                for i, byte in enumerate(b''.join(data[side].values())):
+                    alsa.snd_ctl_elem_value_set_byte(value, i, byte)
+                require(alsa.snd_ctl_elem_write(handle, value) >= 0, 'Calibration staging failed')
+            finally:
+                require(not switch(side, False), 'DSP preload did not release')
+
+
+if __name__ == '__main__':
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    try:
+        require(len(sys.argv) == 1)
+        for _ in range(50):
+            if any(p.read_text().strip() == 'XperiaPDX215' for p in Path('/sys/class/sound').glob('card*/id')):
+                break
+            time.sleep(.2)
+        else:
+            raise RuntimeError('No Xperia sound card')
+        speakers(ta['read_factory']('speakers'))
+    except Exception as exc:
+        # Never log TA values, exception arguments or traceback locals.
+        print('Speaker calibration failed:', type(exc).__name__, file=sys.stderr)
+        sys.exit(1)

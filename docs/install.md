@@ -64,6 +64,15 @@ make firmware
 
 Verify XQ-BC52 before importing. The importer reads the [listed firmware files](../firmware/firmware.sha256) without root and caches the verified result locally. The phone build also runs the importer if needed. If Android denies access, extract the matching files from your own firmware, preserve their relative paths and set `export FIRMWARE=/absolute/path/to/lib/firmware`. The same hashes must pass. Never use another handset's calibration data.
 
+The importer also checks `/vendor/firmware/{L,R}-cs35l41-dsp1-spk-prot.{wmfw,bin}`
+for the [internal speakers](../fedora/README.md#internal-speakers).
+To update a cache created before speaker support, run
+`python3 -B firmware/phone.py --adb --firmware` with the authorized phone
+attached. For a local firmware tree, place both programs and both tunings
+in `cirrus/` as `cs35l41-dsp1-spk-prot-sony-pdx215-{l,r}.{wmfw,bin}`.
+Omit all four if unavailable. An incomplete local set fails validation.
+Leave TA on the phone. Fedora reads the factory records there on each boot.
+
 The supported stock reference is XQ-BC52 Customized EEA **61.2.A.0.472A**. Place its original 96 MiB raw boot image at `stock/boot.img` or exactly one matching `boot_*.sin` under `stock/`. You can instead set `RECOVERY_BOOT` to the absolute path of the original image or SIN. Keep a separate verified raw backup for restoration. The packager checks the stock hash and header. A SIN archive cannot be flashed as a raw boot image.
 
 ## Check the bootloader

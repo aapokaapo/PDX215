@@ -107,17 +107,35 @@ The installer does not start a recorder.
 
 ## Internal speakers
 
-The experimental `Speaker` UCM device is for a provisioned XQ-BC52.
-The public image does not include Sony speaker firmware, factory data or
-a factory calibration reader. On a stock build this route stays hidden.
+The installer includes PipeWire, WirePlumber and a protected HiFi route.
+The Android importer looks for four matching Sony CS35L41 protection
+files. Only a verified pair of programs and left/right tunings can be
+installed. No factory records are included in the repository or image.
 
-For distribution integrators, load both matching CS35L41 protection
-programs and channel tunings. Apply the handset's own calibration through
-the driver's write-only `DSP1 Calibration` controls. The provisioning
-service must expose a readable, empty `/run/pdx-speakers/ready` file
-only after both channels succeed and remove it when the service stops.
-The file contains no calibration data. Never create it manually to force
-the route. The kernel checks the selected calibration at each start.
+On every boot, including the first one, `pdx-speaker-calibration.service`
+checks the PDX215 board, internal UFS path, partition geometry, read-only
+state and six factory records. It validates both channels before staging
+the values through the write-only ALSA controls. The service never writes
+to TA. It creates the empty `/run/pdx-speakers/ready` marker only after
+both amplifiers accept the records. The kernel checks the active calibration
+when playback starts. Never create the marker manually.
+
+The verified layout is from an XQ-BC52. No handset serial number, drive
+letter or partition UUID is assumed. A missing profile, unsupported TA
+layout or invalid checksum leaves the speaker route unavailable.
+Check the service as an administrator and run `wpctl` as the active
+desktop or dashboard user.
+
+```sh
+systemctl status pdx-speaker-calibration.service
+wpctl status
+```
+
+WirePlumber uses the UCM speaker route at 48 kHz in stereo. Software
+mixing leaves the protected hardware level under separate control.
+An excursion warning indicates a logged event. Overtemperature,
+abnormal mute or loss of DSP supervision still stops the pair.
+The opt-in diagnostics stop on any recorded excursion.
 
 With the power sensor group enabled, open **Sensors → Speakers**.
 Tap − or + to change the protected stereo level by one step before or
@@ -693,3 +711,22 @@ Fedora configures zram with its distribution defaults. The kernel
 disables zram writeback. The image includes cryptsetup for encrypted
 data volumes. Installation leaves the root filesystem unencrypted.
 The installer does not create network shares.
+
+### Optional PipeWire endurance check
+
+Use the active PipeWire user as the first argument from a trusted
+checkout on a provisioned phone. Disconnect headphones and stop other
+audio clients. Check that the protected level is 20 and software volume
+is low. The test plays an original 16-second stereo passage. The second
+command repeats it for one hour. Run it only after the short test passes.
+
+```sh
+sudo flock -n /run/pdx-speakers/ready python3 -B -m fedora.tests.speaker_music "$USER" 16
+sudo flock -n /run/pdx-speakers/ready python3 -B -m fedora.tests.speaker_music "$USER" 3600
+```
+
+The test checks both DSPs once per second and stops on a logged
+excursion, lost calibration, stalled heartbeat or unexpected power or
+temperature words. Require a final PASS with both amplifiers suspended.
+This checks playback stability at a quiet level. It cannot certify
+the thermal limiter.

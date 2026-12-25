@@ -1188,6 +1188,7 @@ class TestSpeakerStatus(unittest.TestCase):
         states.return_value = ["active", "active"]
         values = {s + " DSP1 Protection cd CAL_SET_STATUS": 2 for s in "LR"}
         values["R DSP1 Protection cd BDLOG_MAX_EXC"] = 1234
+        values["L DSP1 Protection cd BDLOG_OVER_EXC_COUNT"] = 1
         values["L DSP1 Protection cd BDLOG_VMON_LOW_FLAG"] = 1
         word.return_value.__enter__.return_value.side_effect = lambda name: values.get(name, 0)
         with self.assertRaisesRegex(RuntimeError, "heartbeat"):
@@ -1195,6 +1196,7 @@ class TestSpeakerStatus(unittest.TestCase):
         with patch.object(status, "heartbeat", side_effect=[1, 2, 3, 4] * 4):
             result = status.snapshot()
             self.assertEqual(result["state"], "running")
+            self.assertEqual(result["channels"]["L"]["warnings"], [status.EXCURSION])
             self.assertEqual(result["channels"]["L"]["raw"]["BDLOG_VMON_LOW_FLAG"], 1)
             self.assertEqual(result["channels"]["R"]["raw"]["BDLOG_MAX_EXC"], 1234)
             values["L DSP1 Protection cd BDLOG_OVER_TEMP_COUNT"] = 1

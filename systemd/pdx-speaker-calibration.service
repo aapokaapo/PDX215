@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: GPL-2.0-only
+[Unit]
+Description=Apply this Xperia's factory speaker calibration
+ConditionPathExists=/proc/device-tree/compatible
+ConditionPathExists=/usr/lib/firmware/cirrus/cs35l41-dsp1-spk-prot-sony-pdx215-l.wmfw
+Wants=dev-disk-by\x2dpartlabel-TA.device sound.target
+After=dev-disk-by\x2dpartlabel-TA.device sound.target alsa-restore.service alsa-state.service
+Before=getty@tty1.service
+JobTimeoutSec=30s
+
+[Service]
+Type=oneshot
+RuntimeDirectory=pdx-speakers
+RuntimeDirectoryMode=0755
+ExecStart=/usr/local/libexec/pdx-speaker-calibration
+ExecStartPost=/usr/bin/install -m 0644 /dev/null /run/pdx-speakers/ready
+TimeoutStartSec=20
+RemainAfterExit=yes
+DevicePolicy=closed
+DeviceAllow=/dev/disk/by-partlabel/TA r
+DeviceAllow=char-alsa rw
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+LimitCORE=0
+MemorySwapMax=0
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

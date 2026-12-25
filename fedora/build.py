@@ -13,7 +13,7 @@ import tarfile
 import tempfile
 import uuid
 
-from firmware.phone import firmware
+from firmware.phone import firmware, speaker_firmware
 from fedora import vm
 
 # Wire format and tmpfs capacity shared with the ARM64 installer.
@@ -29,10 +29,10 @@ bundle = root/'device/android/bundle'
 inputs = {
     'fedora/ucm2': 'Xperia-PDX215.conf Xperia-PDX215-HiFi.conf',
     'dashboard': 'pdx-dashboard dashboard-languages.tsv pdx-touch 90-pdx-dashboard.rules',
-    'fedora': 'pdx-bluetooth pdx-wifi-share pdx-install-vpn pdx-wifi pdx-routing.conf speaker_status.py pdx-speaker-volume',
+    'fedora': 'pdx-bluetooth pdx-wifi-share pdx-install-vpn pdx-wifi pdx-routing.conf speaker_status.py pdx-speaker-volume pdx_ta.py pdx-speaker-calibration 51-pdx-audio.conf',
     'systemd': ('pdx-keys.conf pdx-keys.service pdx-poweroff.service pdx-poweroff.path '
                 'pdx-touch.service pdx-thermal.service pdx-install-vpn.service dashboard.conf '
-                'pdx-bluetooth.service pdx-wifi.service pdx-network-labels.service'),
+                'pdx-speaker-calibration.service pdx-bluetooth.service pdx-wifi.service pdx-network-labels.service'),
     'mkosi.extra/etc': 'pdx-idle.conf',
     'mkosi.extra/etc/systemd/system.conf.d': 'pdx-watchdog.conf',
     'mkosi.extra/usr/bin': 'pdx-led',
@@ -71,6 +71,15 @@ def verify_firmware(directory):
         if not path.is_file() or path.is_symlink() or digest(path)!=expected:
             raise ValueError(f'Provide matching firmware for {name}')
         files[name]=path
+    optional = speaker_firmware()
+    if any((directory/name).exists() or (directory/name).is_symlink() for name in optional):
+        for name, (_, expected) in optional.items():
+            path = directory/name
+            if not path.is_file() or path.is_symlink() or digest(path) != expected:
+                raise ValueError(f'Incomplete or mismatched speaker firmware: {name}')
+            files[name] = path
+    else:
+        print('Speaker firmware absent. Internal speakers will stay disabled.')
     return files
 
 
@@ -151,6 +160,8 @@ def make_ramdisk(work,files,identity,medium):
         shutil.copy(build/'modules'/module,tmp/'lib'/module)
     early_firmware(work/'fedora.ext4',tmp/'lib/firmware')
     for name,path in files.items():
+        if name.startswith('cirrus/'):
+            continue  # Speaker DSP firmware is needed only after switch-root.
         target=tmp/'lib/firmware'/name
         target.parent.mkdir(exist_ok=True,parents=True)
         shutil.copy(path,target)

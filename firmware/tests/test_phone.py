@@ -124,3 +124,18 @@ class Android(unittest.TestCase):
         self.assertEqual(collect.call_args.args[:3], (["adb"], True, False))
         self.assertEqual(build.call_args.args[0], [phone.HERE.parent / "scripts/fetch-kernel.sh", "kernel"])
         self.assertNotIn("PDX_CONFIG", build.call_args.kwargs["env"])
+
+    def test_speaker_pair_import(self):
+        manifest = phone.speaker_firmware()
+        self.assertEqual(len(manifest), 4)
+        for side in 'lr':
+            for ext in ('bin','wmfw'):
+                dest = f'cirrus/cs35l41-dsp1-spk-prot-sony-pdx215-{side}.{ext}'
+                self.assertEqual(manifest[dest][0], f'{side.upper()}-cs35l41-dsp1-spk-prot.{ext}')
+        fake = {name:(src,phone.digest(src.encode())) for name,(src,_) in manifest.items()}
+        with patch.object(phone, 'speaker_firmware', return_value=fake), patch.object(
+                phone, 'read_firmware', side_effect=lambda cmd, android, src: src.encode()):
+            self.assertEqual(set(phone.read_speakers([], True)), set(manifest))
+            self.assertEqual(phone.read_speakers([], False), {})
+        with patch.object(phone, 'read_firmware', return_value=None):
+            self.assertEqual(phone.read_speakers([], True), {})

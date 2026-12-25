@@ -1039,10 +1039,13 @@ def decode_speakers(data,code):
                         'BDLOG_OVER_EXC_COUNT','BDLOG_ABNORMAL_MUTE'}<=events.keys()
                 or any(type(v) is not int or v<0 for v in events.values())):
             return 'Ei tietoja',()
-        status = 'Suojausvirhe' if any(events.values()) else 'Kalibroitu' if calibrated else 'Ei kalibroitu'
+        hard = any(v for k,v in events.items() if k!='BDLOG_OVER_EXC_COUNT')
+        status = ('Suojausvirhe' if hard else 'Ei kalibroitu' if not calibrated else
+                  'Liikevaroitus' if events['BDLOG_OVER_EXC_COUNT'] else 'Kalibroitu')
         channels.append((status,peak))
-    fault = state=='fault' or any(status!='Kalibroitu' for status,_ in channels)
-    return ('Suojausvirhe' if fault else 'Käynnissä'),channels
+    fault = state=='fault' or any(status in ('Suojausvirhe','Ei kalibroitu') for status,_ in channels)
+    warning = any(status=='Liikevaroitus' for status,_ in channels)
+    return ('Suojausvirhe' if fault else 'Liikevaroitus' if warning else 'Käynnissä'),channels
 
 
 def speaker_readings():
@@ -1248,7 +1251,7 @@ def volume_tap(px,py):
 def speaker_card(y):
     state,_,channels = sensor_values['Kaiuttimet']
     x,w = (20,508) if portrait else (36,1207)
-    ink = {'Suojausvirhe':gold,'Käynnissä':mint}.get(state,muted)
+    ink = {'Suojausvirhe':gold,'Liikevaroitus':gold,'Käynnissä':mint}.get(state,muted)
     box(x,y,w,248 if portrait else 175)
     for op,bx,by,bw,bh in volume_buttons(y):
         enabled = volume_enabled(op)

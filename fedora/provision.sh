@@ -12,7 +12,7 @@ work=$(mktemp -d /run/pdx.XXXXXXXX)
 cd "$work"
 python3 -I -c "import tarfile; tarfile.open('/xperia-files.tar', mode='r|').extractall(filter='data')"
 rpm -q zram-generator-defaults systemd-oomd-defaults cryptsetup bluez atheros-firmware cockpit cockpit-system NetworkManager-wifi podman NetworkManager-wwan ModemManager mobile-broadband-provider-info libqmi-utils openssh-server openssh-clients
-rpm -q alsa-utils alsa-ucm alsa-ucm-utils
+rpm -q alsa-utils alsa-ucm alsa-ucm-utils pipewire pipewire-alsa pipewire-pulseaudio pipewire-utils wireplumber
 groupadd --system pdx-dashboard
 useradd -m -u 1000 -G pdx-dashboard dashboard
 useradd -m -G wheel -s /bin/bash admin
@@ -38,6 +38,9 @@ install -Dm644 wifi.sha256 /usr/local/share/pdx-wifi.sha256
 install -m755 pdx-touch pdx-device pdx-bluetooth pdx-wifi pdx-wifi-share pdx-install-vpn dashboard-blit.so /usr/local/libexec
 install -m755 pdx-keys pdx-led /usr/bin
 install -m755 brightness.sh /usr/bin/pdx-brightness
+install -Dm755 pdx-speaker-calibration /usr/local/libexec/pdx-speaker-calibration
+install -Dm644 pdx_ta.py /usr/local/libexec/pdx_ta.py
+install -Dm644 51-pdx-audio.conf /etc/wireplumber/wireplumber.conf.d/51-pdx-audio.conf
 install -Dm755 speaker_status.py /usr/local/bin/pdx-speaker-status
 install -Dm755 pdx-speaker-volume /usr/local/bin/pdx-speaker-volume
 install -m644 pdx-idle.conf pdx-keys.sh /etc
@@ -61,7 +64,7 @@ systemctl --root=/ enable sshd.service systemd-oomd.service
 systemctl --root=/ mask initial-setup.service
 systemctl --root=/ set-default multi-user.target
 echo "Enabling services"
-systemctl --root=/ enable pdx-bluetooth.service NetworkManager.service ModemManager.service pdx-install-vpn.service pdx-wifi.service pdx-network-labels.service cockpit.socket getty@tty1.service pdx-touch.service pdx-keys.service pdx-thermal.service
+systemctl --root=/ enable pdx-speaker-calibration.service pdx-bluetooth.service NetworkManager.service ModemManager.service pdx-install-vpn.service pdx-wifi.service pdx-network-labels.service cockpit.socket getty@tty1.service pdx-touch.service pdx-keys.service pdx-thermal.service
 if rpm -q firewalld >/dev/null; then
     firewall-offline-cmd --add-service=cockpit
     firewall-offline-cmd --add-service=ssh
