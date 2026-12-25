@@ -8,6 +8,8 @@ echo "Starting VM checks"
 test -d /sys/bus/platform/drivers/camcc-sm8350
 test -d /sys/bus/platform/drivers/i2c-qcom-cci
 echo "Camera clock and CCI drivers registered"
+test -d /sys/bus/platform/drivers/qcom-camss
+echo "CAMSS platform driver registered"
 test -d /sys/bus/i2c/drivers/pm8008
 test -d /sys/bus/platform/drivers/qcom-pm8008-regulator
 echo "PM8008 MFD and regulator drivers registered"
