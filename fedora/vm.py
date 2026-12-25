@@ -105,6 +105,9 @@ Type=oneshot
 StandardOutput=journal+console
 StandardError=journal+console
 Environment=SYSTEMD_COLORS=0
+# The Xperia kernel deliberately leaves HCTOSYS off. Use the VM PL031 for RPM.
+ExecStartPre=/usr/bin/grep -q ^rtc-pl031 /sys/class/rtc/rtc0/name
+ExecStartPre=/usr/bin/hwclock --hctosys --utc --noadjfile --rtc /dev/rtc0
 ExecStart=/usr/bin/bash /xperia-packages
 TimeoutStartSec=35min
 """)
@@ -126,6 +129,9 @@ Type=oneshot
 StandardOutput=journal+console
 StandardError=journal+console
 Environment=SYSTEMD_COLORS=0
+# The Xperia kernel deliberately leaves HCTOSYS off. Use the VM PL031 for RPM.
+ExecStartPre=/usr/bin/grep -q ^rtc-pl031 /sys/class/rtc/rtc0/name
+ExecStartPre=/usr/bin/hwclock --hctosys --utc --noadjfile --rtc /dev/rtc0
 ExecStart=/usr/bin/bash /{name}
 TimeoutStartSec=10min
 """)

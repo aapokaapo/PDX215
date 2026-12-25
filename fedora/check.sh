@@ -41,6 +41,11 @@ for unit in pipewire.socket pipewire-pulse.socket wireplumber.service; do
     systemctl --global is-enabled --quiet "$unit"
 done
 test -s /usr/lib64/spa-0.2/bluez5/libspa-codec-bluez5-sbc.so
+test -x /usr/bin/hwclock
+test -x /usr/local/libexec/pdx-rtc
+test -L /etc/systemd/system/sysinit.target.wants/pdx-rtc@restore.service
+systemctl is-enabled --quiet pdx-rtc-sync.timer
+test ! -e /var/lib/pdx-rtc/anchor
 test -x /usr/local/libexec/pdx-alsa
 test -s /etc/systemd/system/pdx-alsa@.service
 test -s /etc/udev/rules.d/90-alsa-restore.rules

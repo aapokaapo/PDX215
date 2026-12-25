@@ -40,6 +40,9 @@ install -m755 pdx-keys pdx-led /usr/bin
 install -m755 brightness.sh /usr/bin/pdx-brightness
 install -Dm755 pdx-speaker-calibration /usr/local/libexec/pdx-speaker-calibration
 install -Dm644 pdx_ta.py /usr/local/libexec/pdx_ta.py
+install -Dm755 pdx-rtc /usr/local/libexec/pdx-rtc
+install -Dm644 pdx-rtc-restore.conf /etc/systemd/system/pdx-rtc@restore.service.d/order.conf
+install -m644 pdx-rtc-sync.timer /etc/systemd/system/
 install -Dm755 pdx-alsa /usr/local/libexec/pdx-alsa
 install -Dm644 90-alsa-restore.rules /etc/udev/rules.d/90-alsa-restore.rules
 for unit in alsa-state alsa-restore; do
@@ -65,6 +68,8 @@ cp -r firmware/. /usr/lib/firmware/
 : >/etc/fstab
 touch /etc/xperia-root
 echo xperia >/etc/hostname
+systemctl --root=/ add-wants sysinit.target pdx-rtc@restore.service
+systemctl --root=/ enable pdx-rtc-sync.timer
 systemctl --root=/ enable sshd.service systemd-oomd.service
 systemctl --root=/ --global enable pipewire.socket pipewire-pulse.socket wireplumber.service
 systemctl --root=/ mask initial-setup.service

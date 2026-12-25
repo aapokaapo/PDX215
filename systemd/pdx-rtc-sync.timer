@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-2.0-only
+[Unit]
+Description=Save synchronized Xperia time for offline startup
+ConditionPathExists=/sys/class/rtc/rtc0/device/volatile_offset
+
+[Timer]
+Unit=pdx-rtc@sync.service
+OnBootSec=45s
+OnUnitInactiveSec=15min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,122 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-2.0-only
+"""Carry network time across boots using the PMK8350 read-only counter."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+RTC = Path('/sys/class/rtc/rtc0')
+OFFSET = RTC / 'device/volatile_offset'
+STATE = Path('/var/lib/pdx-rtc/anchor')
+MACHINE = Path('/etc/machine-id')
+DAY = 86400
+MIN_TIME = 1735689600  # 2025-01-01 UTC
+MAX_TIME = 2**32 - 1
+
+
+def estimate(record, machine, counter):
+    fields = record.split()
+    if len(fields) != 3 or fields[0] != machine:
+        return None
+    try:
+        raw, epoch = map(int, fields[1:])
+    except ValueError:
+        return None
+    elapsed = counter - raw
+    if not (0 <= raw <= counter <= MAX_TIME and elapsed <= 90 * DAY):
+        return None
+    if not MIN_TIME <= epoch <= epoch + elapsed <= MAX_TIME:
+        return None
+    return epoch + elapsed
+
+
+def counter():
+    offset = int(OFFSET.read_text())
+    seconds = int((RTC / 'since_epoch').read_text())
+    if not 0 <= offset <= seconds <= MAX_TIME or int(OFFSET.read_text()) != offset:
+        raise ValueError('Unstable RTC offset')
+    return seconds - offset
+
+
+def sync_rtc():
+    # A stale alarm after reboot can cause EBUSY until the RTC core has
+    # run its pending IRQ work. Never clear or replace a scheduled wakeup.
+    for attempt in range(3):
+        if (RTC / 'wakealarm').read_text().strip():
+            print('Leaving the active alarm intact')
+            return
+        if abs(int((RTC / 'since_epoch').read_text()) - time.time()) <= 2:
+            return
+        try:
+            subprocess.run(['/usr/bin/hwclock', '--rtc', '/dev/rtc0', '--systohc',
+                            '--noadjfile', '--utc'], check=True, timeout=3,
+                           capture_output=True, env={'LC_ALL': 'C'})
+        except subprocess.CalledProcessError as error:
+            if b'Device or resource busy' not in (error.stderr or b''):
+                raise
+            if attempt == 2:
+                print('RTC busy, deferring update to the next sync')
+                return
+            time.sleep(0.25)
+            continue
+        if abs(int((RTC / 'since_epoch').read_text()) - time.time()) > 2:
+            raise RuntimeError('RTC readback failed')
+        return
+
+
+def main(action):
+    if not OFFSET.is_file() or not (RTC / 'name').read_text().startswith('rtc-pm8xxx '):
+        return
+    machine = MACHINE.read_text().strip()
+    if len(machine) != 32:
+        raise ValueError('Missing machine ID')
+    if action == 'restore':
+        if not STATE.exists():
+            return
+        target = estimate(STATE.read_text(), machine, counter())
+        if target is None:
+            print('Invalid or stale clock anchor, waiting for network time')
+            return
+        now = time.time()
+        # Never roll a newer clock back or project it into the distant future.
+        if now > target + 2:
+            return
+        if target > now:
+            time.clock_settime(time.CLOCK_REALTIME, target)
+        sync_rtc()
+        print('Restored UTC from the local PMK8350 anchor')
+    elif action == 'sync':
+        result = subprocess.run(['/usr/bin/timedatectl', 'show', '-p', 'NTPSynchronized',
+                                 '--value'], capture_output=True, text=True, timeout=5)
+        if result.returncode or result.stdout.strip() != 'yes':
+            return
+        now = int(time.time())
+        if not MIN_TIME <= now <= MAX_TIME:
+            raise ValueError('Network time out of range')
+        sync_rtc()
+        raw = counter()
+        epoch = int(time.time())
+        if abs(epoch-now) > 6:
+            raise RuntimeError('Wall clock changed during RTC sample')
+        if STATE.exists():
+            record = STATE.read_text()
+            previous = estimate(record, machine, raw)
+            if previous is not None and abs(previous-epoch) <= 1:
+                if raw - int(record.split()[1]) < DAY:
+                    return
+        pending = STATE.with_suffix('.tmp')
+        with pending.open('w') as stream:
+            stream.write(f'{machine} {raw} {epoch}\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        pending.replace(STATE)
+        print('Stored verified UTC and PMK8350 counter')
+    else:
+        raise ValueError('Expected restore or sync')
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    main(sys.argv[1])

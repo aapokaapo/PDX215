@@ -83,7 +83,9 @@ class BluetoothTests(unittest.TestCase):
         self.assertIsNone(bt['find_uart'](self.root, board))
         board.write_bytes(b'sony,pdx215-generic-other\0')
         self.assertIsNone(bt['find_uart'](self.root, board))
-        board.write_bytes(b'sony,pdx215-generic\0')
+        board.write_bytes(b'sony,pdx215-generic\0linux,dummy-virt\0')
+        self.assertIsNone(bt['find_uart'](self.root, board))
+        board.write_bytes(b'sony,pdx215-generic\0qcom,sm8350\0')
         with self.assertRaisesRegex(RuntimeError, 'did not appear'):
             bt['find_uart'](self.root, board)
         self.call.assert_not_called()

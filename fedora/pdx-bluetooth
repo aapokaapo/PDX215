@@ -34,7 +34,9 @@ def management(index, *args):
 
 
 def find_uart(bus, board):
-    if not board.exists() or b'sony,pdx215-generic' not in board.read_bytes().split(b'\0'):
+    if not board.exists():
+        return None
+    if not {b'sony,pdx215-generic', b'qcom,sm8350'}.issubset(board.read_bytes().split(b'\0')):
         return None
     for _ in range(40):
         matches = []

@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-2.0-only
+[Unit]
+Description=Xperia PMK8350 clock (%i)
+DefaultDependencies=no
+After=local-fs.target
+Before=shutdown.target
+Conflicts=shutdown.target
+ConditionPathExists=/sys/class/rtc/rtc0/device/volatile_offset
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/pdx-rtc %i
+StateDirectory=pdx-rtc
+StateDirectoryMode=0700
+UMask=0077
+CapabilityBoundingSet=CAP_SYS_TIME
+DevicePolicy=closed
+DeviceAllow=/dev/rtc0 rw
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+TimeoutStartSec=15s

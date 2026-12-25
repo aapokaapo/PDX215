@@ -753,3 +753,18 @@ independently of net battery power. Missing samples appear as unavailable.
 Confirm energy transfer on a charging pad by comparing battery current
 before and after placement below the charge limit. Reverse charging is
 not enabled.
+
+## Offline clock
+
+After the first successful network time sync, the phone stores its UTC
+reference and raw PMK8350 count locally in /var/lib/pdx-rtc/anchor.
+The restore unit runs before the network clock services. It skips records
+from another installation, counter rollback, samples older than 90 days
+and adjustments that would move the system clock backwards. A reset
+counter needs a fresh network sync. Never copy the anchor to another phone.
+
+The matching kernel exposes device/volatile_offset under rtc0. Setting
+Linux RTC time changes that in-memory offset only. The service skips
+older drivers and leaves active alarms intact. Inspect the result with
+`timedatectl`, `cat /sys/class/rtc/rtc0/date` and
+`journalctl -b -u pdx-rtc@restore -u pdx-rtc@sync`.
