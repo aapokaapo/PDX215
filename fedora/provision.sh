@@ -40,6 +40,11 @@ install -m755 pdx-keys pdx-led /usr/bin
 install -m755 brightness.sh /usr/bin/pdx-brightness
 install -Dm755 pdx-speaker-calibration /usr/local/libexec/pdx-speaker-calibration
 install -Dm644 pdx_ta.py /usr/local/libexec/pdx_ta.py
+install -Dm755 pdx-alsa /usr/local/libexec/pdx-alsa
+install -Dm644 90-alsa-restore.rules /etc/udev/rules.d/90-alsa-restore.rules
+for unit in alsa-state alsa-restore; do
+    install -Dm644 pdx-alsa.conf "/etc/systemd/system/$unit.service.d/pdx-alsa.conf"
+done
 install -Dm644 51-pdx-audio.conf /etc/wireplumber/wireplumber.conf.d/51-pdx-audio.conf
 install -Dm755 speaker_status.py /usr/local/bin/pdx-speaker-status
 install -Dm755 pdx-speaker-volume /usr/local/bin/pdx-speaker-volume
@@ -61,10 +66,11 @@ cp -r firmware/. /usr/lib/firmware/
 touch /etc/xperia-root
 echo xperia >/etc/hostname
 systemctl --root=/ enable sshd.service systemd-oomd.service
+systemctl --root=/ --global enable pipewire.socket pipewire-pulse.socket wireplumber.service
 systemctl --root=/ mask initial-setup.service
 systemctl --root=/ set-default multi-user.target
 echo "Enabling services"
-systemctl --root=/ enable pdx-speaker-calibration.service pdx-bluetooth.service NetworkManager.service ModemManager.service pdx-install-vpn.service pdx-wifi.service pdx-network-labels.service cockpit.socket getty@tty1.service pdx-touch.service pdx-keys.service pdx-thermal.service
+systemctl --root=/ enable pdx-speaker-calibration.service pdx-bluetooth.service bluetooth.service NetworkManager.service ModemManager.service pdx-install-vpn.service pdx-wifi.service pdx-network-labels.service cockpit.socket getty@tty1.service pdx-touch.service pdx-keys.service pdx-thermal.service
 if rpm -q firewalld >/dev/null; then
     firewall-offline-cmd --add-service=cockpit
     firewall-offline-cmd --add-service=ssh

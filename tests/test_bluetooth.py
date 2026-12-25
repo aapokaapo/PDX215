@@ -60,3 +60,30 @@ class BluetoothTests(unittest.TestCase):
         self.call.return_value = 'missing options: public-address \n'
         with self.assertRaises(RuntimeError):
             bt['configure'](self.root, self.state)
+
+    def test_delayed_uart(self):
+        board = self.root / 'board'
+        board.write_bytes(b'sony,pdx215-generic\0qcom,sm8350\0')
+        wrong = self.root / 'serial0-0/of_node'
+        wrong.mkdir(parents=True)
+        (wrong / 'compatible').write_bytes(b'other\0')
+        port = self.root / 'serial12-1'
+        def appear(delay):
+            (port / 'of_node').mkdir(parents=True)
+            (port / 'of_node/compatible').write_bytes(self.compatible.read_bytes())
+        bt['find_uart'].__globals__['time'].sleep.side_effect = appear
+        self.assertEqual(bt['find_uart'](self.root, board), port)
+        (wrong / 'compatible').write_bytes(self.compatible.read_bytes())
+        with self.assertRaisesRegex(RuntimeError, 'Ambiguous'):
+            bt['find_uart'](self.root, board)
+        self.call.assert_not_called()
+
+    def test_missing_uart(self):
+        board = self.root / 'board'
+        self.assertIsNone(bt['find_uart'](self.root, board))
+        board.write_bytes(b'sony,pdx215-generic-other\0')
+        self.assertIsNone(bt['find_uart'](self.root, board))
+        board.write_bytes(b'sony,pdx215-generic\0')
+        with self.assertRaisesRegex(RuntimeError, 'did not appear'):
+            bt['find_uart'](self.root, board)
+        self.call.assert_not_called()

@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-2.0-only
+[Unit]
+Description=Manage external ALSA card %i on Xperia
+BindsTo=dev-snd-controlC%i.device
+After=dev-snd-controlC%i.device
+ConditionPathExists=/sys/class/sound/controlC%i/device/id
+
+[Service]
+Type=exec
+# Resolve the ID again at start. Never use a reusable card number for restore.
+ExecStart=/usr/local/libexec/pdx-alsa %i
+ExecStop=-/usr/bin/alsactl -e /run/pdx-alsa-%i.pid kill save_and_quit
+Nice=19
+NoNewPrivileges=yes
+ProtectHome=yes

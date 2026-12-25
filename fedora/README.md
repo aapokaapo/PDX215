@@ -730,3 +730,26 @@ excursion, lost calibration, stalled heartbeat or unexpected power or
 temperature words. Require a final PASS with both amplifiers suspended.
 This checks playback stability at a quiet level. It cannot certify
 the thermal limiter.
+
+## Audio and charging checks
+
+The image enables BlueZ, the PipeWire sockets and WirePlumber. Before BlueZ
+starts, the setup service waits up to ten seconds for the WCN6855 serial
+device on this board. It checks the device tree identity independently of
+the serial port number. On a development phone, BlueZ registered both A2DP
+directions and hands-free profiles. Confirm actual playback and microphone
+capture with a paired headset.
+
+The image replaces Fedora's 90-alsa-restore.rules and skips both global
+ALSA state services. UCM and the calibration service manage XperiaPDX215.
+Restoring mixer state from an older driver can address missing controls,
+and reading a suspended protection DSP can fail. External sound cards
+use separate alsactl instances. For example, check `pdx-alsa@1.service`
+for controlC1. Verify persistence with a USB sound card after a reboot.
+
+The Sensors tab shows Qi input while the wireless power supply reports
+online. It displays the reported voltage and current and their product,
+independently of net battery power. Missing samples appear as unavailable.
+Confirm energy transfer on a charging pad by comparing battery current
+before and after placement below the charge limit. Reverse charging is
+not enabled.

@@ -36,6 +36,18 @@ ip -4 rule list | grep -qw main
 ip -6 rule list | grep -qw main
 systemctl is-enabled --quiet pdx-wifi.service
 systemctl is-enabled --quiet pdx-bluetooth.service
+systemctl is-enabled --quiet bluetooth.service
+for unit in pipewire.socket pipewire-pulse.socket wireplumber.service; do
+    systemctl --global is-enabled --quiet "$unit"
+done
+test -s /usr/lib64/spa-0.2/bluez5/libspa-codec-bluez5-sbc.so
+test -x /usr/local/libexec/pdx-alsa
+test -s /etc/systemd/system/pdx-alsa@.service
+test -s /etc/udev/rules.d/90-alsa-restore.rules
+for unit in alsa-state alsa-restore; do
+    test -s "/etc/systemd/system/$unit.service.d/pdx-alsa.conf"
+done
+test -L /etc/systemd/system/bluetooth.service.wants/pdx-bluetooth.service
 test -x /usr/local/libexec/pdx-bluetooth
 test -x /usr/local/libexec/pdx-speaker-calibration
 test -s /usr/local/libexec/pdx_ta.py

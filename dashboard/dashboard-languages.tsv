@@ -30,7 +30,8 @@ Osuus nykyisestä kirkkaudesta	Share of current brightness	Porcentaje del brillo
 Näytön suunta	Orientation	Orientación	Orientation	Ausrichtung	Orientação	Ориентация	屏幕方向	दिशा	اتجاه الشاشة
 Kierto myötäpäivään	Clockwise rotation	Giro horario	Sens horaire	Im Uhrzeigersinn	Sentido horário	По часовой стрелке	顺时针旋转	घड़ी की दिशा में	باتجاه عقارب الساعة
 Näkyvät sensoriryhmät	Visible sensor groups	Grupos visibles	Groupes visibles	Sichtbare Sensorgruppen	Grupos visíveis	Видимые группы датчиков	显示的传感器组	दिखने वाले सेंसर समूह	مجموعات المستشعرات الظاهرة
-Akun teho ja USB-tulo	Battery power and USB input	Batería y entrada USB	Batterie et entrée USB	Akku und USB-Eingang	Bateria e entrada USB	Аккумулятор и USB	电池功率和 USB 输入	बैटरी और USB इनपुट	طاقة البطارية ومدخل USB
+Akun teho, USB ja Qi	Battery power, USB and Qi	Batería, USB y Qi	Batterie, USB et Qi	Akkuleistung, USB und Qi	Bateria, USB e Qi	Аккумулятор, USB и Qi	电池功率、USB 和 Qi	बैटरी पावर, USB और Qi	طاقة البطارية وUSB وQi
+Qi-tulo	Qi input	Entrada Qi	Entrée Qi	Qi-Eingang	Entrada Qi	Вход Qi	Qi 输入	Qi इनपुट	مدخل Qi
 Laitteen lämpötila-anturit	Device temperatures	Temperaturas del equipo	Températures de l’appareil	Gerätetemperaturen	Temperaturas do aparelho	Температуры устройства	设备温度	डिवाइस का तापमान	حرارة الجهاز
 Liike, kompassi, läheisyys ja valo	Motion, compass, proximity and light	Movimiento, brújula, distancia y luz	Mouvement, boussole, proximité et lumière	Bewegung, Kompass, Nähe und Licht	Movimento, bússola, proximidade e luz	Движение, компас, близость и свет	运动、指南针、距离和光线	गति, कंपास, निकटता और प्रकाश	الحركة والبوصلة والقرب والضوء
 Himmennys ja sammutus	Dimming and screen timeout	Brillo y apagado	Veille et luminosité	Dimmen und Abschalten	Brilho e tempo de tela	Затемнение и тайм-аут	调暗和熄屏	चमक और स्क्रीन टाइमआउट	التعتيم ومهلة الشاشة

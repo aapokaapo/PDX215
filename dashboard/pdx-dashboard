@@ -852,9 +852,11 @@ def sensor_readings(root=Path('/sys'),groups=None):
 
     values = {}
     power = root/'class/power_supply'
-    sources = [('Akun teho','bat'),('USB-tulo','usb')]
+    sources = [('Akun teho','bat'),('USB-tulo','usb'),('Qi-tulo','wls')]
     for title,device in sources if groups is None or 'power' in groups else ():
         path = power/('qcom-battmgr-'+device)
+        if device=='wls' and read(path/'online')!='1':
+            continue
         v = number(path/'voltage_now',1e6)
         a = number(path/'current_now',1e6)
         if device=='usb' and read(path/'online')!='1':
@@ -1075,6 +1077,9 @@ def read_slow_sensors(show_speakers=False):
 def update_sensors(values):
     if 'Akun teho' in values and 'Kaiuttimet' not in values:
         sensor_values.pop('Kaiuttimet',None)
+    if 'Akun teho' in values and 'Qi-tulo' not in values:
+        sensor_values.pop('Qi-tulo',None)
+        sensor_series.pop('Qi-tulo',None)
     sensor_values.update(values)
     for name,(value,unit,detail) in values.items():
         if name in vectors:
@@ -1087,6 +1092,7 @@ def update_sensors(values):
 vectors = ('Kiihtyvyys','Gyroskooppi','Magneettikenttä')
 indicators = ('Kompassi','Lähitunnistin','Valaistus')
 power_cards = ('Akun teho','USB-tulo')
+power_names = (*power_cards,'Qi-tulo')
 temperatures = ('Lämpötilat',)
 speakers = ('Kaiuttimet',)
 
@@ -1160,7 +1166,7 @@ def sensor_card(x,y,name):
             result = '–' if value is None else decimal(detail[i],3 if unit=='rad/s' else 2)
             label(x+282,cy+8,result,21,ink,True,106)
         return
-    power = name in power_cards
+    power = name in power_names
     box(x,y,597 if power else 393,112)
     label(x+18,y+36,name,23,white,True,315)
     if value is None:
@@ -1362,7 +1368,12 @@ def view_rows(view):
     if view==4:
         groups = []
         if 'power' in visible_groups:
-            groups.append(power_cards)
+            if 'Qi-tulo' in sensor_values:
+                groups.append(('Akun teho','Qi-tulo'))
+                if sensor_values.get('USB-tulo',(None,))[0] is not None:
+                    groups.append(('USB-tulo',))
+            else:
+                groups.append(power_cards)
         if 'temperature' in visible_groups:
             groups.append(temperatures)
         if 'power' in visible_groups and 'Kaiuttimet' in sensor_values:
@@ -1398,7 +1409,7 @@ def row_height(page,row):
                 return 386
             if row==speakers:
                 return 260
-            return 108 if row[0] in power_cards else 295 if row[0] in vectors else 158
+            return 108 if row[0] in power_names else 295 if row[0] in vectors else 158
         if page==1:
             return 213+31*max(1,len(row[2]))
         return 111 if page==3 else 107
@@ -1761,7 +1772,7 @@ def portrait_overview(mem,disk,freq,dsp):
 
 def portrait_row(page,y,h,row):
     if page==4 and row!=temperatures:
-        scale = 508/(597 if row[0] in power_cards else 393)
+        scale = 508/(597 if row[0] in power_names else 393)
         c.save()
         c.translate(20,y)
         c.scale(scale,scale)
@@ -2271,7 +2282,7 @@ def draw_settings():
     x,y,w = (20,465,508) if portrait else (568,152,672)
     box(x,y,w,431 if portrait else 293)
     label(x+20,y+44,'Näkyvät sensoriryhmät',25,white,True)
-    details = {'power':'Akun teho ja USB-tulo',
+    details = {'power':'Akun teho, USB ja Qi',
                'temperature':'Laitteen lämpötila-anturit',
                'motion':'Liike, kompassi, läheisyys ja valo'}
     for key,x,y,w,h in settings_controls():
@@ -2420,7 +2431,7 @@ def draw_list(page,scroll):
                 temperature_card(y)
             else:
                 for i,name in enumerate(row):
-                    sensor_card(36+i*(610 if row==power_cards else 407),y,name)
+                    sensor_card(36+i*(610 if row[0] in power_names else 407),y,name)
             continue
         box(36,y,1207,h-10)
         if page==1:

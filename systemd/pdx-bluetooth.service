@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: GPL-2.0-only
 [Unit]
 Description=Provision a missing Xperia Bluetooth address
-ConditionPathExists=/sys/bus/serial/devices/serial0-0/of_node/compatible
+ConditionPathExists=/sys/firmware/devicetree/base/compatible
 Before=bluetooth.service
 
 [Service]
 Type=oneshot
 ExecStart=/usr/local/libexec/pdx-bluetooth
 RemainAfterExit=yes
-TimeoutStartSec=35
+TimeoutStartSec=45
 StateDirectory=pdx-bluetooth
 StateDirectoryMode=0700
 UMask=0077
@@ -19,4 +19,4 @@ NoNewPrivileges=yes
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=multi-user.target bluetooth.service

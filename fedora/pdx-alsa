@@ -1,0 +1,8 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+set -euo pipefail
+[[ $# == 1 && $1 =~ ^[0-9]+$ ]]
+read -r id < "/sys/class/sound/controlC$1/device/id"
+[[ $id =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ && $id != XperiaPDX215 ]]
+exec /usr/bin/alsactl -e "/run/pdx-alsa-$1.pid" -E ALSA_CONFIG_PATH=/etc/alsa/alsactl.conf \
+    --initfile=/lib/alsa/init/00main rdaemon "$id"

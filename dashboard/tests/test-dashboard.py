@@ -163,6 +163,21 @@ with TemporaryDirectory() as tmp:
     values=g['sensor_readings'](root)
     assert values['Suoritin'][0]==41 and values['Wi-Fi'][0]==32
     assert values['Akun teho'][0]==-1 and values['USB-tulo'][0] is None
+    wls = 'class/power_supply/qcom-battmgr-wls/'
+    assert 'Qi-tulo' not in values
+    put(wls+'online',1)
+    put(wls+'voltage_now',5000000)
+    assert g['sensor_readings'](root)['Qi-tulo'][0] is None
+    put(wls+'current_now',750000)
+    assert 'Qi-tulo' not in g['sensor_readings'](root,groups={'temperature'})
+    g['update_sensors'](g['sensor_readings'](root,groups={'power'}))
+    assert g['sensor_values']['Qi-tulo'][:2]==(3.75,'W')
+    assert ('Akun teho','Qi-tulo') in g['view_rows'](4)
+    g['update_sensors']({'USB-tulo':(1.0,'W','')})
+    assert ('USB-tulo',) in g['view_rows'](4)
+    put(wls+'online',0)
+    g['update_sensors'](g['sensor_readings'](root,groups={'power'}))
+    assert 'Qi-tulo' not in g['sensor_values'] and 'Qi-tulo' not in g['sensor_series']
     assert values['USB-lämpötila'][0] is None and values['Muisti'][0] is None
 g.update(page=0,modal=None,offset=0)
 tap(670,42)

@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Replace Fedora's all-card restore on the Xperia image. UCM owns the internal DSP.
+ACTION=="add", SUBSYSTEM=="sound", KERNEL=="controlC[0-9]*", ATTR{device/id}=="?*", ATTR{device/id}!="XperiaPDX215", TAG+="systemd", ENV{SYSTEMD_WANTS}+="pdx-alsa@%n.service"

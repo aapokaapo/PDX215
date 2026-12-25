@@ -8,7 +8,8 @@ import secrets
 import subprocess
 import time
 
-UART = Path('/sys/bus/serial/devices/serial0-0')
+SERIAL = Path('/sys/bus/serial/devices')
+BOARD = Path('/sys/firmware/devicetree/base/compatible')
 STATE = Path('/var/lib/pdx-bluetooth/address')
 
 
@@ -30,6 +31,26 @@ def management(index, *args):
                             env={'LC_ALL': 'C'}, capture_output=True,
                             text=True, timeout=10)
     return result.stdout if result.returncode == 0 else ''
+
+
+def find_uart(bus, board):
+    if not board.exists() or b'sony,pdx215-generic' not in board.read_bytes().split(b'\0'):
+        return None
+    for _ in range(40):
+        matches = []
+        for port in bus.glob('serial[0-9]*-[0-9]*'):
+            try:
+                compatible = (port / 'of_node/compatible').read_bytes()
+            except FileNotFoundError:
+                continue
+            if compatible == b'qcom,wcn6855-bt\0':
+                matches.append(port)
+        if len(matches) > 1:
+            raise RuntimeError('Ambiguous WCN6855 UART')
+        if matches:
+            return matches[0]
+        time.sleep(0.25)
+    raise RuntimeError('WCN6855 UART did not appear')
 
 
 def configure(uart, state):
@@ -61,4 +82,6 @@ def configure(uart, state):
 
 if __name__ == '__main__':
     os.umask(0o077)
-    configure(UART, STATE)
+    uart = find_uart(SERIAL, BOARD)
+    if uart is not None:
+        configure(uart, STATE)
