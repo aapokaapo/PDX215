@@ -72,6 +72,15 @@ These checks do not establish bootloader compatibility, real media detection, US
 
 The following results come from a provisioned Xperia 1 III XQ-BC52. The test phone and this project share the pinned kernel revision, Venus patch and VPU firmware digest. The installed kernel configuration and Fedora userspace differ from the current image. Fresh installations on each storage type still need hardware validation.
 
+### Camera control buses
+
+The kernel includes the SM8350 camera clock and CCI bus drivers. Both CCI
+controllers remain disabled in the Xperia device tree. Fedora does not
+configure sensor supplies, probe the buses or expose a camera capture
+pipeline. The VM test checks driver registration only. See the
+[camera wiring and offline checks](https://github.com/aapokaapo/linux-sony-pdx215/blob/main/docs/hardware.md#camera-control-buses)
+for the Sony module descriptions and remaining hardware checks.
+
 ### USB-C DisplayPort (experimental)
 
 The standard boot command line keeps the experimental 36-byte Sagami

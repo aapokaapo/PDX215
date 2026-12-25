@@ -4,6 +4,10 @@ set -euo pipefail
 trap 'echo "Guest failure on line $LINENO, status $?" > /dev/ttyAMA0' ERR
 exec >/dev/ttyAMA0 2>&1
 echo "Starting VM checks"
+# QEMU virt has no physical camera hardware. Verify driver registration only.
+test -d /sys/bus/platform/drivers/camcc-sm8350
+test -d /sys/bus/platform/drivers/i2c-qcom-cci
+echo "Camera clock and CCI drivers registered"
 # The development route must remain opt-in in the standard Fedora guest.
 grep -qx N /sys/module/pmic_glink_altmode/parameters/pdx215_dp
 echo "Experimental Sagami DP routing disabled by default"
