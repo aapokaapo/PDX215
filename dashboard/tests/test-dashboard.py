@@ -20,7 +20,25 @@ swipe(3000,300)
 assert g['page'] == 2
 swipe(300,3000)
 assert g['page'] == 1
-g['gesture']((244,40),(244,40))
+def choose_tab(target):
+    x,y,w,h = g['tab_button']()
+    point = (x+w/2,y+h/2)
+    g['gesture'](point,point)
+    assert g['modal']==('tabs',)
+    g['render']()
+    for i,x,y,w,h in g['tab_choices']():
+        assert 0<=x<x+w<=g['W'] and 0<=y<y+h<=g['H']
+        if i==target:
+            point = (x+w/2,y+h/2)
+    g['gesture'](point,point)
+    assert g['modal'] is None and g['page']==target
+
+
+choose_tab(0)
+# Dismiss outside the menu over the CPU card, without opening its popup.
+for point in [(500,40),(120,210)]:
+    g['gesture'](point,point)
+assert g['modal'] is None
 assert g['page'] == 0
 import sys
 from unittest.mock import patch
@@ -57,7 +75,7 @@ for i,name in enumerate(('cpu','ram','disk')):
 assert not g['modal']
 g['net']={'wlan0':(True,['10.1.1.1','fd00::1'],1.2,2.1),'usb0':(True,[],0,0)}
 g['devices']={'wlan0':('wifi','connected'),'usb0':('ethernet','unmanaged')}
-tap(344,40)
+choose_tab(1)
 assert len(g['rows']())==2 and not g['action']('usb0')
 tap(1100,205)
 assert g['modal']==('network','wlan0','disconnect')
@@ -71,7 +89,7 @@ assert calls==[('wlan0','disconnect')]
 g['devices']['wlan0']=('wifi','disconnected')
 assert g['action']('wlan0')=='connect'
 old=g['render']()
-tap(562,42)
+choose_tab(3)
 assert g['page']==3
 g['logs']=[(123,'Test','Rivi',6)]*20
 new=g['render']()
@@ -180,7 +198,7 @@ with TemporaryDirectory() as tmp:
     assert 'Qi-tulo' not in g['sensor_values'] and 'Qi-tulo' not in g['sensor_series']
     assert values['USB-lämpötila'][0] is None and values['Muisti'][0] is None
 g.update(page=0,modal=None,offset=0)
-tap(670,42)
+choose_tab(4)
 assert g['page']==4
 g['render']()
 for i in range(35):
@@ -283,12 +301,12 @@ with TemporaryDirectory() as tmp:
     assert state.read_text().strip()=='0' and g['portrait']
     assert g['touch_point'](822,1920,1644,3840)==(274,640)
     for i in range(6):
-        tap((i+.5)*548/6,1230)
+        choose_tab(i)
         assert g['page']==i
         for distance in (0,g['limit']()):
             s=g['render'](distance)
             assert (s.get_width(),s.get_height())==(548,1280)
-    tap(410,1230)
+    choose_tab(4)
     assert g['limit']()>0 and g['rows']()[:3]==[('Akun teho',),('USB-tulo',),('Lämpötilat',)]
     drag=g['Drag']()
     drag.feed(0,1,700,2450)
@@ -299,7 +317,7 @@ with TemporaryDirectory() as tmp:
     drag.feed(50000000,1,1500,2000)
     drag.feed(80000000,3,300,2000)
     assert g['page']==5
-    tap(46,1230)
+    choose_tab(0)
     assert g['page']==0 and g['offset']==0
     for x,y,kind in [(95,180,'cpu'),(380,180,'ram'),(300,420,'disk')]:
         tap(x,y)
@@ -336,7 +354,7 @@ with TemporaryDirectory() as tmp:
     g['render']()
     tap(478,300)
     assert not g['modal'] and not g['pin_digits']
-    tap(320,1232)
+    choose_tab(3)
     g['logs']=[(123,'Test','Rivi',6)]*20
     tap(82,182)
     assert g['modal'][0]=='log'

@@ -49,7 +49,7 @@ visible_groups = set(group_titles)
 mint, blue, gold = '56e2bf', '86baff', 'ffbd76'
 white, muted, panel = 'edf5fb', 'a4b7ca', '162535'
 tabs = ['Yleiskuva', 'Yhteydet', 'Podman', 'Loki', 'Anturit', 'Asetukset']
-tab_start,tab_width = 180,109
+tab_icons = ('overview','mesh','pod','journal','temp','settings')
 history = [collections.deque(maxlen=65) for _ in range(3)]
 page = offset = 0
 net = {}
@@ -1876,6 +1876,49 @@ def render(scroll=None,surface=None,view=None):
     return draw_page(page if view is None else view,scroll,surface)
 
 
+def tab_button():
+    return (20,H-86,W-40,70) if portrait else (324,13,370,58)
+
+
+def tab_choices():
+    x,y,w,h = tab_button()
+    row = 86 if portrait else 71
+    start = y-12-row*len(tabs) if portrait else y+h+12
+    for i in range(len(tabs)):
+        yield i,x,start+i*row,w,row
+
+
+def draw_tab_button(selected,opened=False):
+    x,y,w,h = tab_button()
+    mid = y+h/2
+    box(x,y,w,h,'223747',16)
+    icon(tab_icons[selected],x+18,mid-15,30,mint)
+    label(x+64,mid+8,tabs[selected],23,white,True,w-124)
+    direction = -1 if portrait!=opened else 1
+    color(mint)
+    c.set_line_width(3)
+    c.move_to(x+w-42,mid-4*direction)
+    c.line_to(x+w-33,mid+5*direction)
+    c.line_to(x+w-24,mid-4*direction)
+    c.stroke()
+
+
+def draw_tab_menu():
+    draw_tab_button(page,True)
+    for i,x,y,w,h in tab_choices():
+        if i==0:
+            box(x,y,w,h*len(tabs),panel,18)
+        active = i==page
+        if active:
+            box(x+6,y+5,w-12,h-10,'254841',14)
+        ink = mint if active else white
+        mid = y+h/2
+        icon(tab_icons[i],x+18,mid-15,30,ink)
+        label(x+64,mid+8,tabs[i],23,ink,True,w-124)
+        if active:
+            box(x+w-39,mid-5,10,10,mint,5)
+
+
 def draw_page(page,scroll,surface):
     global c
     s = surface
@@ -1892,22 +1935,7 @@ def draw_page(page,scroll,surface):
         label(20 if portrait else 26,54,'XPERIA',25,mint,True)
     box(123,16,51,51,'223747',14)
     icon('rotate',133,26,31)
-    if portrait:
-        box(0,1182,W,98,'111f2e',0)
-        for i,(name,mark) in enumerate(zip(tabs,('overview','mesh','pod','journal','temp','settings'))):
-            x = (i+.5)*W/len(tabs)
-            ink = mint if page==i else muted
-            if page==i:
-                box(x-31,1182,62,4,mint)
-            icon(mark,x-15,1201,30,ink)
-            centered(x,1261,name,16,ink,W/len(tabs)-5)
-    else:
-        for i, name in enumerate(tabs):
-            x = tab_start+i*tab_width
-            if page == i:
-                box(x, 15, tab_width-6, 56, '223747')
-                box(x+16,69,tab_width-38,4,mint)
-            centered(x+(tab_width-6)/2,51,name,20,white if page==i else muted,tab_width-11)
+    draw_tab_button(page)
     c.save()
     if portrait:
         c.translate(-650,0)
@@ -2091,6 +2119,10 @@ def settings_controls():
         yield key,x,y+i*h,width,h
 
 
+def language_button():
+    return (276,88,252,59) if portrait else (968,88,272,59)
+
+
 def limit_button():
     return (40,1104,466,62) if portrait else (568,88,384,59)
 
@@ -2190,7 +2222,8 @@ def settings_tap(px,py):
     if not dim_menu and x<=px<x+w and y<=py<y+h:
         limit_pending,limit_confirm = charge_limit,False
         return
-    if not dim_menu and W-272<=px<W-20 and 88<=py<147:
+    x,y,w,h = language_button()
+    if not dim_menu and x<=px<x+w and y<=py<y+h:
         language_menu = True
         return
     if dim_menu:
@@ -2348,10 +2381,11 @@ def draw_settings():
     else:
         box(x+w-84,mid-20,72,40,mint if on else '45596b',20)
         box(x+w-(48 if on else 80),mid-16,32,32,'0b141f' if on else white,16)
-    box(W-272,88,252,59,'284257',14)
-    label(W-254,126,'Kieli',21,white,True,139)
-    centered(W-94,126,language.upper(),20,mint)
-    label(W-55,128,'›',28,mint,True)
+    x,y,w,h = language_button()
+    box(x,y,w,h,'284257',14)
+    label(x+18,y+39,'Kieli',21,white,True,w-112)
+    centered(x+w-74,y+39,language.upper(),20,mint)
+    label(x+w-35,y+40,'›',28,mint,True)
     x,y,w = (20,165,508) if portrait else (36,152,506)
     box(x,y,w,278 if portrait else 293)
     label(x+20,y+(44 if portrait else 35),'Näytön suunta',25,white,True)
@@ -2898,6 +2932,9 @@ def popup():
     c.set_source_rgba(0,0,0,.68)
     c.paint()
     kind = modal[0]
+    if kind=='tabs':
+        draw_tab_menu()
+        return
     if kind=='restart':
         x,y = (20,431) if portrait else (386,74)
         box(x,y,508,400,'182b3c',24)
@@ -2990,6 +3027,14 @@ def gesture(start,end):
         return
     if modal:
         if max(abs(dx),abs(dy))<28:
+            if modal[0]=='tabs':
+                modal = None
+                for i,left,upper,w,h in tab_choices():
+                    if left<=x<left+w and upper<=y<upper+h:
+                        if i!=page:
+                            navigate(i)
+                        break
+                return
             if modal[0]=='restart':
                 left,upper = (282,719) if portrait else (648,362)
                 if left<=x<left+220 and upper<=y<upper+77:
@@ -3023,12 +3068,11 @@ def gesture(start,end):
         if offset!=old:
             transition=('scroll',old)
     elif max(abs(dx),abs(dy))<28:
+        left,upper,w,h = tab_button()
         if 121<=x<177 and 12<=y<73:
             rotate((angle+90)%360)
-        elif portrait and 1182<=y<H and 0<=x<W:
-            navigate(int(x*len(tabs)//W))
-        elif not portrait and y<90 and tab_start<=x<tab_start+tab_width*len(tabs):
-            navigate(int((x-tab_start)//tab_width))
+        elif left<=x<left+w and upper<=y<upper+h:
+            modal = ('tabs',)
         elif page==5:
             settings_tap(x,y)
         elif page==4 and not visible_groups and 38<=x<303 and 250<=y<314:

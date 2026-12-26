@@ -27,7 +27,11 @@ with tempfile.TemporaryDirectory() as folder:
     for angle in (0,90,180,270):
         for code,name in g['languages'].items():
             g['orient'](angle)
-            g['settings_tap'](g['W']-150,112)
+            x,y,w,h = g['language_button']()
+            assert x+w==(528 if g['portrait'] else 1240)
+            g['settings_tap'](x+w, y+h/2)
+            assert not g['language_menu']
+            g['settings_tap'](x+1,y+h/2)
             assert g['language_menu']
             menu = g['render']()
             for item,x,y,w,h in g['language_choices']():
