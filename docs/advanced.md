@@ -163,3 +163,36 @@ in that system's initramfs. Load the display handover only on the correct
 panel. The phone installer uses [its own PID 1](../boot/init.c) for
 USB transfer, filesystem identity checks and protection of other partitions.
 Keep that initramfs paired with the Fedora image.
+
+## Discharge once to the dashboard charge limit
+
+When the battery is above the configured limit, pausing battery charging
+can leave the phone powered from USB. To temporarily run on battery while
+keeping the USB data connection, start the optional service on the phone.
+
+```sh
+sudo systemctl start pdx-usb-pause.service
+sudo journalctl -u pdx-usb-pause.service -f
+```
+
+This service supports the tested high-speed USB 2.0 standard downstream
+port (SDP) with a 500 mA input limit and a verified Battery Care pause.
+It does not start at boot. It checks the charge level every five seconds.
+Raising the dashboard limit can end a cycle earlier. Lowering the limit
+takes effect on the next cycle. The service ends at the target, when
+the operating conditions change, or after four hours. To stop it early,
+run `sudo systemctl stop pdx-usb-pause.service`.
+
+On exit, systemd also runs a recovery step. It restores 500 mA only
+on a configured high-speed SDP reporting sufficient current and a zero
+input limit. It leaves other USB types and nonzero input limits alone.
+If the cable or port changes, check the new connection separately.
+Verify the actual input limit and current on the phone.
+
+```sh
+cat /sys/class/power_supply/qcom-battmgr-usb/input_current_limit
+cat /sys/class/power_supply/qcom-battmgr-usb/current_now
+```
+
+Both readings are in microamps. The normal battery charging policy
+continues to run independently.

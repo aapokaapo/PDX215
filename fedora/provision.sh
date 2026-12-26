@@ -35,7 +35,7 @@ install -d /usr/local/libexec
 install -Dm644 pdx-routing.conf /etc/NetworkManager/conf.d/20-xperia-routing.conf
 install -d -m700 /etc/NetworkManager/system-connections
 install -Dm644 wifi.sha256 /usr/local/share/pdx-wifi.sha256
-install -m755 pdx-touch pdx-device pdx-bluetooth pdx-wifi pdx-wifi-share pdx-install-vpn dashboard-blit.so /usr/local/libexec
+install -m755 pdx-touch pdx-device pdx-usb-pause pdx-bluetooth pdx-wifi pdx-wifi-share pdx-install-vpn dashboard-blit.so /usr/local/libexec
 install -m755 pdx-keys pdx-led /usr/bin
 install -m755 brightness.sh /usr/bin/pdx-brightness
 install -Dm755 pdx-speaker-calibration /usr/local/libexec/pdx-speaker-calibration

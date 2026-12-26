@@ -1,0 +1,100 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-2.0-only
+"""One discharge cycle on the tested USB 2.0 SDP configuration."""
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+power = Path('/sys/class/power_supply')
+usb = power / 'qcom-battmgr-usb'
+bat = power / 'qcom-battmgr-bat'
+icl = usb / 'input_current_limit'
+udc = Path('/sys/class/udc')
+marker = Path('/run/pdx-usb-pause/owned')
+
+
+def read(path):
+    return path.read_text().strip()
+
+
+def configured():
+    controllers = list(udc.iterdir())
+    return (len(controllers) == 1 and read(controllers[0]/'state') == 'configured'
+            and read(controllers[0]/'current_speed') == 'high-speed'
+            and '[SDP]' in read(usb/'usb_type')
+            and int(read(usb/'current_max')) >= 500000)
+
+
+def battery():
+    result = subprocess.check_output(['/usr/local/libexec/pdx-device', 'battery'],
+                                     text=True, timeout=3)
+    soc, limit = map(int, result.split())
+    if not (0 <= soc <= 100 and 50 <= limit <= 100 and limit % 5 == 0):
+        raise ValueError('invalid charge policy')
+    return soc, limit
+
+
+def ready():
+    care = dict(pair.split('=', 1) for pair in read(bat/'device/sony_charge_care').split())
+    return (configured() and read(usb/'online') == '1'
+            and read(power/'qcom-battmgr-wls/online') == '0'
+            and read(bat/'health') == 'Good' and 100 <= int(read(bat/'temp')) <= 380
+            and all(care.get(key) == '1' for key in ('online', 'pause', 'verified', 'fresh'))
+            and all(care.get(key) == '0' for key in ('sent_mA', 'limit_uA', 'rc')))
+
+
+def restore():
+    if not marker.exists():
+        return
+    for _ in range(10):
+        try:
+            if configured():
+                value = int(read(icl))
+                if value == 0:
+                    icl.write_text('500000\n')
+                    value = int(read(icl))
+                if value > 0:
+                    print(f'USB input limit now {value} uA')
+                    marker.unlink()
+                    return
+        except (OSError, ValueError):
+            pass
+        time.sleep(1)
+    raise RuntimeError('Cannot confirm SDP restoration. Check USB connection and input limit.')
+
+
+def cycle():
+    soc, target = battery()
+    if soc <= target:
+        return
+    if not ready() or read(icl) != '500000':
+        raise RuntimeError('Requires a verified charge pause and a configured 500 mA SDP')
+    marker.touch(exist_ok=False)
+    try:
+        icl.write_text('0\n')
+        previous = None
+        while True:
+            if read(icl) != '0' or not ready():
+                raise RuntimeError('USB or battery conditions changed')
+            soc, limit = battery()
+            target = max(target, limit)  # Never extend a running discharge by lowering the setting.
+            if soc != previous:
+                print(f'Battery {soc}%, stopping at {target}%')
+                previous = soc
+            if soc <= target:
+                return
+            time.sleep(5)
+            if int(read(usb/'current_now')) != 0:
+                raise RuntimeError('USB current did not stay at zero')
+    finally:
+        restore()
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['restore']:
+        restore()
+    elif sys.argv[1:] == ['cycle']:
+        cycle()
+    else:
+        sys.exit(2)
