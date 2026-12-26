@@ -35,7 +35,7 @@ install -d /usr/local/libexec
 install -Dm644 pdx-routing.conf /etc/NetworkManager/conf.d/20-xperia-routing.conf
 install -d -m700 /etc/NetworkManager/system-connections
 install -Dm644 wifi.sha256 /usr/local/share/pdx-wifi.sha256
-install -m755 pdx-touch pdx-device pdx-usb-pause pdx-bluetooth pdx-wifi pdx-wifi-share pdx-install-vpn dashboard-blit.so /usr/local/libexec
+install -m755 pdx-touch pdx-device pdx-airplane pdx-usb-pause pdx-bluetooth pdx-wifi pdx-wifi-share pdx-install-vpn dashboard-blit.so /usr/local/libexec
 install -m755 pdx-keys pdx-led /usr/bin
 install -m755 brightness.sh /usr/bin/pdx-brightness
 install -Dm755 pdx-speaker-calibration /usr/local/libexec/pdx-speaker-calibration
@@ -61,7 +61,8 @@ install -m644 pdx-*.service pdx-usb-pause.timer pdx-poweroff.path /etc/systemd/s
 install -Dm644 90-pdx-dashboard.rules /etc/udev/rules.d/90-pdx-dashboard.rules
 install -d /etc/sudoers.d
 echo 'dashboard ALL=(root) NOPASSWD: NOLOG_OUTPUT: /usr/local/libexec/pdx-wifi-share show, /usr/local/libexec/pdx-wifi-share start, /usr/local/libexec/pdx-wifi-share stop' > /etc/sudoers.d/pdx-wifi
-chmod 0440 /etc/sudoers.d/pdx-wifi
+echo 'dashboard ALL=(root) NOPASSWD: NOLOG_OUTPUT: /usr/local/libexec/pdx-airplane on, /usr/local/libexec/pdx-airplane off' > /etc/sudoers.d/pdx-airplane
+chmod 0440 /etc/sudoers.d/pdx-wifi /etc/sudoers.d/pdx-airplane
 visudo -c
 echo "Installing firmware"
 cp -r firmware/. /usr/lib/firmware/
@@ -76,7 +77,7 @@ systemctl --root=/ --global enable pipewire.socket pipewire-pulse.socket wireplu
 systemctl --root=/ mask initial-setup.service
 systemctl --root=/ set-default multi-user.target
 echo "Enabling services"
-systemctl --root=/ enable pdx-speaker-calibration.service pdx-bluetooth.service bluetooth.service NetworkManager.service ModemManager.service pdx-install-vpn.service pdx-wifi.service pdx-network-labels.service cockpit.socket getty@tty1.service pdx-touch.service pdx-keys.service pdx-thermal.service
+systemctl --root=/ enable pdx-airplane.service pdx-speaker-calibration.service pdx-bluetooth.service bluetooth.service NetworkManager.service ModemManager.service pdx-install-vpn.service pdx-wifi.service pdx-network-labels.service cockpit.socket getty@tty1.service pdx-touch.service pdx-keys.service pdx-thermal.service
 if rpm -q firewalld >/dev/null; then
     firewall-offline-cmd --add-service=cockpit
     firewall-offline-cmd --add-service=ssh

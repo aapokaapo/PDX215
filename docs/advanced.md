@@ -220,3 +220,11 @@ cat /sys/class/power_supply/qcom-battmgr-usb/current_now
 
 Both readings are in microamps. The normal battery charging policy
 continues to run independently.
+
+### Airplane mode
+
+Use **Settings → Airplane mode** on the phone. Wi-Fi (including the hotspot), mobile broadband, Bluetooth and NFC are blocked. USB and Ethernet stay available. A wireless management session will disconnect. The airplane icon indicates the requested mode. An amber exclamation mark means that shutdown of at least one radio could not be confirmed.
+
+The service monitors rfkill changes and rechecks NetworkManager while the mode is active. The root-only snapshot in `/var/lib/pdx-airplane/restore.json` persists across restarts. It contains radio settings and the active Wi-Fi profile UUID, without credentials. Turning the mode off restores prior settings and requests the same Wi-Fi profile if available. Reconnection depends on range and the peer device. A running cellular modem must report low power or off through ModemManager for verification. The physical test covered Wi-Fi, Bluetooth and NFC with the baseband offline.
+
+From a wired root session use `/usr/local/libexec/pdx-airplane off` to restore the saved settings.

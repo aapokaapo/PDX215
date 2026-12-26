@@ -1,0 +1,181 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-2.0-only
+"""Save and restore Xperia radio policy without touching wired connections."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import select
+import subprocess
+import sys
+import time
+import uuid
+
+base = Path('/var/lib/pdx-airplane')
+saved = base/'restore.json'
+fault = base/'incomplete'
+rf = Path('/sys/class/rfkill')
+env = {'PATH':'/usr/bin:/usr/sbin', 'LC_ALL':'C'}
+errors = (OSError, ValueError, RuntimeError, subprocess.SubprocessError)
+
+
+def run(*args):
+    return subprocess.check_output(args, text=True, env=env, timeout=25,
+                                   stderr=subprocess.DEVNULL).strip()
+
+
+def nm(*args):
+    return run('/usr/bin/nmcli', '-w', '18', *args)
+
+
+def radios():
+    values = nm('-g', 'WIFI,WWAN', 'radio').split(':')
+    if len(values) != 2 or not set(values) <= {'enabled', 'disabled'}:
+        raise ValueError('unknown NetworkManager state')
+    return dict(zip(('wifi','wwan'), (v == 'enabled' for v in values)))
+
+
+def switches():
+    result = {}
+    for entry in rf.glob('rfkill*'):
+        kind = (entry/'type').read_text().strip()
+        name = (entry/'name').read_text().strip()
+        result[kind+':'+name] = entry/'soft'
+    return result
+
+
+def power(name, value=None):
+    if not re.fullmatch('hci[0-9]+', name):
+        raise ValueError('unexpected adapter')
+    args = ('org.bluez','/org/bluez/'+name,'org.bluez.Adapter1','Powered')
+    if value is None:
+        return run('/usr/bin/busctl','get-property',*args) == 'b true'
+    run('/usr/bin/busctl','set-property',*args,'b',str(value).lower())
+
+
+def snapshot():
+    policy = radios()
+    soft = {k:int(p.read_text()) for k,p in switches().items()}
+    bt = {}
+    for k,blocked in soft.items():
+        if k.startswith('bluetooth:') and not blocked:
+            name = k.split(':',1)[1]
+            try:
+                bt[name] = power(name)
+            except errors:
+                pass  # BlueZ may not be running.
+    profile = None
+    if policy['wifi'] and Path('/sys/class/net/wlp1s0').exists():
+        fields = nm('-g','GENERAL.STATE,GENERAL.CON-UUID','device','show','wlp1s0').splitlines()
+        if len(fields)==2 and fields[0].startswith('100 '):
+            profile = str(uuid.UUID(fields[1]))
+    return dict(policy=policy, soft=soft, bt=bt, profile=profile)
+
+
+def modem_off():
+    if not any((dev/'name').read_text().strip()=='modem' and
+               (dev/'state').read_text().strip()!='offline'
+               for dev in Path('/sys/class/remoteproc').glob('remoteproc*')):
+        return True
+    # A running baseband is separate from the NetworkManager WWAN preference.
+    ids = re.findall(r'/Modem/([0-9]+)\b', run('/usr/bin/mmcli','-L'))
+    return bool(ids) and all(re.search(r'(?m)^modem\.generic\.power-state\s*:\s*(low|off)\s*$',
+                                     run('/usr/bin/mmcli','-m',i,'-K')) for i in ids)
+
+
+def block():
+    try:
+        for kind,enabled in radios().items():
+            if enabled:
+                nm('radio',kind,'off')
+    finally:
+        for path in switches().values():
+            if int(path.read_text()) != 1:
+                path.write_text('1\n')
+    if any(radios().values()) or any(int(p.read_text())!=1 for p in switches().values()) or not modem_off():
+        raise RuntimeError('radio shutdown incomplete')
+
+
+def restore(state):
+    for kind,enabled in state['policy'].items():
+        nm('radio',kind,'on' if enabled else 'off')
+    for key,path in switches().items():
+        if key in state['soft'] and int(path.read_text()) != state['soft'][key]:
+            path.write_text(str(state['soft'][key])+'\n')
+    for name,value in state['bt'].items():
+        if 'bluetooth:'+name in switches():
+            for attempt in range(10):
+                try:
+                    if power(name) != value:
+                        power(name,value)
+                    break
+                except errors:
+                    if attempt==9:
+                        raise
+                    time.sleep(.25)
+    if radios()!=state['policy']:
+        raise RuntimeError('radio preferences not restored')
+    saved.unlink()
+    fault.unlink(missing_ok=True)
+    profile = state['profile']
+    if profile and state['policy']['wifi']:
+        current = nm('-g','GENERAL.CON-UUID','device','show','wlp1s0')
+        if current!=profile:
+            nm('connection','up','uuid',str(uuid.UUID(profile)),'ifname','wlp1s0')
+
+
+def apply(op):
+    with open(base/'lock','a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        if op=='off':
+            if saved.exists():
+                try:
+                    restore(json.loads(saved.read_text()))
+                except errors:
+                    if saved.exists():
+                        fault.touch()
+                    raise
+            return
+        if not saved.exists():
+            if op!='on':
+                return
+            state = snapshot()
+            tmp = base/'pending'
+            tmp.write_text(json.dumps(state))
+            tmp.replace(saved)
+        try:
+            block()
+        except errors:
+            fault.touch()
+            raise
+        fault.unlink(missing_ok=True)
+
+
+def main(op):
+    base.mkdir(mode=0o755,exist_ok=True)
+    os.umask(0o077)
+    if op in ('on','off'):
+        apply(op)
+    elif op=='watch':
+        # Catch new radios and external unblock requests immediately.
+        # Also recheck NetworkManager policy without an rfkill event.
+        with open('/dev/rfkill','rb',buffering=0) as events:
+            while True:
+                active = saved.exists()
+                if active:
+                    try:
+                        apply('check')
+                    except errors:
+                        pass
+                if select.select([events],[],[],3 if active else 10)[0]:
+                    events.read(8)
+    else:
+        sys.exit(2)
+
+
+if __name__=='__main__':
+    try:
+        main(sys.argv[1])
+    except errors:
+        sys.exit('Could not confirm all radio states')

@@ -784,8 +784,50 @@ def report(message):
     record('Kojelauta',message)
 
 
+airplane_dir = Path('/var/lib/pdx-airplane')
+airplane_proc = None
+
+
+def airplane_on():
+    return (airplane_dir/'restore.json').exists()
+
+
+def airplane_warning():
+    return (airplane_dir/'incomplete').exists()
+
+
+def toggle_airplane():
+    global airplane_proc,wifi_cache
+    if airplane_proc or pending or share_busy:
+        report('Odotetaan verkkoa…')
+        return
+    op = 'off' if airplane_on() else 'on'
+    try:
+        airplane_proc = subprocess.Popen(['sudo','-n','/usr/local/libexec/pdx-airplane',op],
+            stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        wifi_cache = None
+    except OSError:
+        report('Toiminto epäonnistui')
+
+
+def finish_airplane():
+    global airplane_proc,last_poll
+    if airplane_proc is None or airplane_proc.poll() is None:
+        return False
+    if airplane_proc.returncode:
+        report('Toiminto epäonnistui')
+    airplane_proc = None
+    # The Wi-Fi link event can arrive before the restore command exits.
+    if wifi_link and not airplane_on() and not share_busy and wifi_cache is None:
+        share('show',background=True)
+    last_poll = -10
+    return True
+
+
 def action(name):
     kind,state = devices.get(name,('',''))
+    if kind in ('wifi','gsm','cdma') and (airplane_proc or airplane_on()):
+        return None
     if name == 'usb0' or kind not in ('ethernet','wifi','gsm','cdma'):
         return None
     return {'connected':'disconnect','disconnected':'connect'}.get(state)
@@ -1842,7 +1884,12 @@ def draw_page(page,scroll,surface):
     c = cairo.Context(s)
     color('0b141f')
     c.paint()
-    label(20 if portrait else 26,54,'XPERIA',25,mint,True)
+    if airplane_on():
+        plane_icon(48,43)
+        if airplane_warning():
+            label(77,54,'!',30,gold,True)
+    else:
+        label(20 if portrait else 26,54,'XPERIA',25,mint,True)
     box(123,16,51,51,'223747',14)
     icon('rotate',133,26,31)
     if portrait:
@@ -2039,7 +2086,7 @@ def settings_controls():
     step = (width+8)/4
     for i in range(4):
         yield i*90,x+i*step,y,step-8,122 if portrait else 108
-    x,y,width,h = (40,533,468,118) if portrait else (588,209,632,77)
+    x,y,width,h = (40,533,468,92) if portrait else (588,209,632,77)
     for i,key in enumerate(group_titles):
         yield key,x,y+i*h,width,h
 
@@ -2096,6 +2143,21 @@ def draw_limit():
     centered(W/2+95,478,'Vahvista rajan nosto' if limit_confirm else 'Tallenna',21,panel,275)
 
 
+def airplane_button():
+    return (40,822,466,70) if portrait else (248,88,294,59)
+
+
+def plane_icon(x,y):
+    color(mint)
+    c.move_to(x,y-18)
+    for dx,dy in ((3,-15),(3,-5),(17,5),(17,9),(3,4),(2,13),(7,17),
+                  (7,19),(0,17),(-7,19),(-7,17),(-2,13),(-3,4),(-17,9),
+                  (-17,5),(-3,-5),(-3,-15)):
+        c.line_to(x+dx,y+dy)
+    c.close_path()
+    c.fill()
+
+
 def settings_tap(px,py):
     global limit_pending,limit_confirm
     if limit_pending is not None:
@@ -2115,6 +2177,10 @@ def settings_tap(px,py):
                     language = code
                     language_menu = False
                 break
+        return
+    x,y,w,h = airplane_button()
+    if not dim_menu and x<=px<x+w and y<=py<y+h:
+        toggle_airplane()
         return
     x,y,w,h = info_button()
     if not dim_menu and x<=px<x+w and y<=py<y+h:
@@ -2270,7 +2336,18 @@ def draw_settings():
     if dim_menu:
         draw_idle()
         return
-    label(22 if portrait else 38,130,'Asetukset',30,white,True,244)
+    label(22 if portrait else 38,130,'Asetukset',30,white,True,244 if portrait else 200)
+    x,y,w,h = airplane_button()
+    on = airplane_on()
+    mid = y+h/2
+    box(x,y,w,h,'284257',14)
+    plane_icon(x+30,mid)
+    label(x+58,mid+8,'Lentokonetila',21,white,True,w-154)
+    if airplane_proc:
+        centered(x+w-48,mid+7,'…',25,mint)
+    else:
+        box(x+w-84,mid-20,72,40,mint if on else '45596b',20)
+        box(x+w-(48 if on else 80),mid-16,32,32,'0b141f' if on else white,16)
     box(W-272,88,252,59,'284257',14)
     label(W-254,126,'Kieli',21,white,True,139)
     centered(W-94,126,language.upper(),20,mint)
@@ -2280,7 +2357,7 @@ def draw_settings():
     label(x+20,y+(44 if portrait else 35),'Näytön suunta',25,white,True)
     label(x+20,y+(78 if portrait else 67),'Kierto myötäpäivään',19,muted)
     x,y,w = (20,465,508) if portrait else (568,152,672)
-    box(x,y,w,431 if portrait else 293)
+    box(x,y,w,348 if portrait else 293)
     label(x+20,y+44,'Näkyvät sensoriryhmät',25,white,True)
     details = {'power':'Akun teho, USB ja Qi',
                'temperature':'Laitteen lämpötila-anturit',
@@ -2629,6 +2706,10 @@ def pin_tap(x,y):
 
 def share(op,background=False):
     global modal,share_busy,share_until,wifi_cache
+    if airplane_proc or airplane_on():
+        if not background:
+            report('Lentokonetila')
+        return
     if not background:
         share_until = time.monotonic()+45
         if op=='show' and wifi_cache is not None:
@@ -3333,6 +3414,8 @@ def display(fd,screen):
             drag.neighbours.clear()
         while share_results:
             dirty |= finish_share(*share_results.popleft())
+        if finish_airplane():
+            dirty, due = True, 0
         if finish_link():
             due = 0
         now = time.monotonic()
@@ -3388,7 +3471,7 @@ def display(fd,screen):
             observe()
             if page==3 and not offset and drag.start is None:
                 get_log()
-            updated = (battery,battery_mode,temp,time.strftime('%H:%M'),notice_until>now)
+            updated = (battery,battery_mode,temp,time.strftime('%H:%M'),notice_until>now,airplane_on(),airplane_warning())
             dirty |= page in (0,1,3) or (page==2 and not log_target) or header!=updated
             header = updated
         if awake and log_target and not offset and drag.start is None:

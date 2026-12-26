@@ -29,9 +29,9 @@ bundle = root/'device/android/bundle'
 inputs = {
     'fedora/ucm2': 'Xperia-PDX215.conf Xperia-PDX215-HiFi.conf',
     'dashboard': 'pdx-dashboard dashboard-languages.tsv pdx-touch 90-pdx-dashboard.rules',
-    'fedora': 'pdx-usb-pause pdx-nfc pdx-rtc pdx-alsa pdx-alsa.conf 90-alsa-restore.rules pdx-bluetooth pdx-wifi-share pdx-install-vpn pdx-wifi pdx-routing.conf speaker_status.py pdx-speaker-volume pdx_ta.py pdx-speaker-calibration 51-pdx-audio.conf',
+    'fedora': 'pdx-airplane pdx-usb-pause pdx-nfc pdx-rtc pdx-alsa pdx-alsa.conf 90-alsa-restore.rules pdx-bluetooth pdx-wifi-share pdx-install-vpn pdx-wifi pdx-routing.conf speaker_status.py pdx-speaker-volume pdx_ta.py pdx-speaker-calibration 51-pdx-audio.conf',
     'systemd': ('pdx-rtc@.service pdx-rtc-sync.timer pdx-rtc-restore.conf pdx-alsa@.service pdx-keys.conf pdx-keys.service pdx-poweroff.service pdx-poweroff.path '
-                'pdx-touch.service pdx-thermal.service pdx-usb-pause.service pdx-usb-pause.timer pdx-install-vpn.service dashboard.conf '
+                'pdx-touch.service pdx-thermal.service pdx-airplane.service pdx-usb-pause.service pdx-usb-pause.timer pdx-install-vpn.service dashboard.conf '
                 'pdx-speaker-calibration.service pdx-bluetooth.service pdx-wifi.service pdx-network-labels.service'),
     'mkosi.extra/etc': 'pdx-idle.conf',
     'mkosi.extra/etc/systemd/system.conf.d': 'pdx-watchdog.conf',

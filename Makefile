@@ -48,6 +48,7 @@ test-dashboard:
 	python3 -B dashboard/tests/test-charge.py
 	python3 -B dashboard/tests/test-dashboard.py
 	python3 -B dashboard/tests/test-wifi-cache.py
+	python3 -B dashboard/tests/test-airplane.py
 	python3 -B dashboard/tests/test-touch.py
 	python3 -B fedora/tests/test-wifi-share.py
 	@mkdir -p out/tests
