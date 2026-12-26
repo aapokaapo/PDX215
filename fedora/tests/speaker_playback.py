@@ -1080,6 +1080,21 @@ def prime_silence(lib, pcm):
 # Candidate runtime slots inferred from the pinned protection tuning.
 # Keep these separate from CSPL-relative control addresses.
 THERMAL_BASE = 0x554
+GAIN_SLOTS = (50, 51, 52, 53, 54, 55)
+ATTENUATION_XM = 0x02800378
+
+
+def muted_gains(read_at, positions):
+    """Compare the two candidate gain paths with uncached XM in PREPARED."""
+    gains = tuple(read_at(positions[i], 0x02800000 + 4*(THERMAL_BASE+i))
+                  for i in GAIN_SLOTS)
+    attenuation = read_at(positions["attenuation"], ATTENUATION_XM)
+    require(gains[-1] == 524288, "Unexpected S55 tuning anchor")
+    require(gains[:3] == (0x7fffff,)*3 and gains[4] == attenuation == 0x7fffff,
+            "Unexpected muted gain or attenuation")
+    return (*gains, attenuation)
+
+
 THERMAL_SLOTS = (3, 38, 13, 14, 15, 18, 43, 46, 44, 47, 22, 23, 47, 44, 46, 43, 41, 42, 13)
 
 
@@ -1153,12 +1168,15 @@ def thermal_pair(registers, position, anchor_pos, expected, ambient_pos, slots=N
         require(read_at(anchor_pos + 18*i, 0x02801560 + 4*i) == value,
                 f"Unexpected thermal tuning reference at XM {0x558+i:#x}")
     if slots is not None:
-        return thermal_slots(read_at, slots)
+        values = thermal_slots(read_at, slots)
+        if "attenuation" in slots:
+            return (*values, *muted_gains(read_at, slots))
+        return values
     return read_at(position, 0x028015a8), read_at(position+18, 0x028015ac)
 
 
 @contextmanager
-def thermal_reader(mapped=False):
+def thermal_reader(mapped=False, *, muted=False):
     profiles = installed_tuning()
     with ExitStack() as stack:
         sources = {}
@@ -1169,6 +1187,10 @@ def thermal_reader(mapped=False):
                 slots = {i: register_position(ranges, 0x02800000 + 4*(THERMAL_BASE+i), 1)
                          for i in set(THERMAL_SLOTS)}
                 slots["selected"] = register_position(ranges, 0x02800278, 1)
+                if muted:
+                    for i in GAIN_SLOTS:
+                        slots[i] = register_position(ranges, 0x02800000 + 4*(THERMAL_BASE+i), 1)
+                    slots["attenuation"] = register_position(ranges, ATTENUATION_XM, 1)
             sources[side] = (stack.enter_context((directory / "registers").open("rb", buffering=0)),
                              register_position(ranges, 0x028015a8, 2),
                              register_position(ranges, 0x02801560, 7), profiles[side][603:622:3],
@@ -1220,7 +1242,7 @@ def probe_startup(*, silence_ms=None, reprepare=False, prime=False, thermal=0, m
     # ALSA pcm.h constants. Open the playback endpoint without waiting for clients.
     playback_stream, nonblock, s16_le, interleaved = 0, 1, 2, 3
     pcm = ptr()
-    with dsp_words() as word, (thermal_reader(mapped) if thermal else nullcontext()) as reader:
+    with dsp_words() as word, (thermal_reader(mapped, muted=True) if thermal else nullcontext()) as reader:
         require(lib.snd_pcm_open(ct.byref(pcm), f"hw:{CARD},0".encode(),
                                  playback_stream, nonblock) == 0, "PCM open failed")
         try:
@@ -1249,11 +1271,13 @@ def probe_startup(*, silence_ms=None, reprepare=False, prime=False, thermal=0, m
     if thermal:
         print("Both channels: live CAL_AMBIENT 23, XM 0x558..0x55e match tuning[603:622:3]")
         extra = ["S42_delta" if i == 42 else f"S{i}" for i in THERMAL_SLOTS if i not in (22, 23)] if mapped else []
+        if mapped:
+            extra.extend([*(f"S{i}" for i in GAIN_SLOTS), "ATTENUATION"])
         print("Side sample TEMP XM56a TEMP MAX XM56b MAX LOW POWER HEARTBEAT", *extra)
         for row in rows:
             print(*row)
         if mapped:
-            report_thermal_drive(rows)
+            report_thermal_drive([row[:-(len(GAIN_SLOTS)+1)] for row in rows])
             for side in "LR":
                 hits = [mapped_temperature_matches(row) for row in rows if row[0] == side]
                 counts = [sum(column) for column in zip(*hits, strict=True)]

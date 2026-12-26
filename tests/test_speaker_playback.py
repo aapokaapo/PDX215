@@ -505,6 +505,19 @@ class TestSpeakerPlayback(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "level-20"):
             probe.run(32, headroom=17, trace_mode=True, logger_mode=True)
 
+    def test_muted_gains(self):
+        positions = dict(zip((*probe.GAIN_SLOTS, "attenuation"), range(7)))
+        unity = 0x7fffff
+        words = (unity, unity, unity, 0, unity, 524288, unity)
+        read = Mock(side_effect=words)
+        self.assertEqual(probe.muted_gains(read, positions), words)
+        self.assertEqual(read.call_args_list,
+                         [call(i, 0x02801618 + 4*i) for i in range(6)] +
+                         [call(6, 0x02800378)])
+        for i in (0, 1, 2, 4, 5, 6):
+            with self.subTest(i=i), self.assertRaises(RuntimeError):
+                probe.muted_gains(Mock(side_effect=words[:i]+(0,)+words[i+1:]), positions)
+
     def test_thermal_slots(self):
         slots = (3, 38, 13, 14, 15, 18, 43, 46, 44, 47, 22, 23, 47, 44, 46, 43, 41, 42, 13)
         positions = {i: 18*i for i in slots}
