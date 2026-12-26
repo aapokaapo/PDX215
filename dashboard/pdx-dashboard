@@ -603,22 +603,105 @@ class JournalText(str):
     pass
 
 
+journal_args = ('journalctl','--user','-b','-q','-o','json',
+                '-g','^(?!.*podman-[0-9]+[.]scope)',
+                '--output-fields=MESSAGE,SYSLOG_IDENTIFIER,PRIORITY')
+alert_lock = threading.Lock()
+alert_rows = collections.deque(maxlen=100)
+alert_errors = alert_warnings = 0
+alert_cursor = None
+alert_ready = False
+alert_file = orientation_file.with_name('journal-read')
+indicator_file = Path('/run/pdx-dashboard/indicator')
+recording = False
+
+
+def journal_row(entry):
+    message = entry.get('MESSAGE')
+    if not isinstance(message,str) or 'podman-' in message and '.scope' in message:
+        return None
+    return (int(entry['__REALTIME_TIMESTAMP'])/1e6,
+            JournalText(entry.get('SYSLOG_IDENTIFIER','Fedora')),
+            JournalText(' '.join(message.split())[:300]),int(entry.get('PRIORITY',6)))
+
+
 def read_log():
     lines = []
-    for raw in output('journalctl','--user','-b','-q','-n','90','-o','json',
-                      '-g','^(?!.*podman-[0-9]+[.]scope)',
-                      '--output-fields=MESSAGE,SYSLOG_IDENTIFIER,PRIORITY'):
+    for raw in output(*journal_args,'-n','90'):
         try:
-            entry = json.loads(raw)
-            message = entry['MESSAGE']
-            if not isinstance(message,str) or 'podman-' in message and '.scope' in message:
-                continue
-            lines.append((int(entry['__REALTIME_TIMESTAMP'])/1e6,
-                          JournalText(entry.get('SYSLOG_IDENTIFIER','Fedora')),
-                          JournalText(' '.join(message.split())[:300]),int(entry.get('PRIORITY',6))))
+            row = journal_row(json.loads(raw))
+            if row:
+                lines.append(row)
         except (ValueError,TypeError,KeyError):
             continue
     return lines
+
+
+def add_alert(entry):
+    global alert_cursor,alert_errors,alert_warnings
+    row = journal_row(entry)
+    if not row or not 0<=row[3]<=4:
+        return
+    with alert_lock:
+        cursor = entry['__CURSOR']
+        if cursor==alert_cursor:
+            return
+        alert_cursor = cursor
+        alert_rows.appendleft(row)
+        if row[3]<=3:
+            alert_errors += 1
+        else:
+            alert_warnings += 1
+
+
+def acknowledge_alerts():
+    global alert_errors,alert_warnings
+    with alert_lock:
+        cursor = alert_cursor
+        alert_errors = alert_warnings = 0
+    if cursor and alert_file.is_file() and read(alert_file)!=cursor:
+        save_setting(alert_file,cursor)
+
+
+def watch_alerts():
+    global alert_ready
+    marker = read(alert_file)
+    if not marker.startswith(('s=','@')):
+        marker = '@'+str(int(time.time()))
+        save_setting(alert_file,marker)
+    while True:
+        resume = alert_cursor or marker
+        position = '--since='+resume if resume.startswith('@') else '--after-cursor='+resume
+        try:
+            with subprocess.Popen([*journal_args,'-p','warning','-f','--no-tail',position],
+                                  stdout=subprocess.PIPE,stderr=subprocess.DEVNULL) as proc:
+                alert_ready = True
+                for raw in proc.stdout:
+                    try:
+                        add_alert(json.loads(raw))
+                    except (ValueError,KeyError,TypeError):
+                        continue
+        except OSError:
+            pass
+        alert_ready = False
+        time.sleep(5)
+
+
+def led_status():
+    if alert_errors:
+        return 'error'
+    if alert_warnings:
+        return 'warning'
+    return 'ok' if alert_ready else 'idle'
+
+
+def publish_indicator(now,status):
+    tmp = indicator_file.with_suffix('.tmp')
+    try:
+        tmp.write_text(f'{now} {status[0]} {int(status[1])}\n')
+        tmp.replace(indicator_file)
+    except OSError:
+        pass
 
 
 def get_log():
@@ -627,7 +710,12 @@ def get_log():
 
 
 def current_log():
-    return sorted(list(events)+journal, key=lambda a:a[0], reverse=True)[:100]
+    with alert_lock:
+        alerts = list(alert_rows)
+    # Keep alerts accessible even when a noisy service fills the ordinary tail.
+    recent = list(events)+journal
+    missing = collections.Counter(alerts)-collections.Counter(recent)
+    return sorted(recent+list(missing.elements()),key=lambda a:a[0],reverse=True)[:200]
 
 
 log_target = log_worker = None
@@ -1984,7 +2072,7 @@ def portrait_row(page,y,h,row):
         stamp,source,msg,priority = row
         label(41,y+35,time.strftime('%H:%M:%S',time.localtime(stamp)),18,muted)
         label(155,y+35,source,19,blue,True,350)
-        label(41,y+75,msg,20,gold if priority<=4 else white,False,465)
+        label(41,y+75,msg,20,'ff7884' if priority<=3 else gold if priority==4 else white,False,465)
 
 
 def render(scroll=None,surface=None,view=None):
@@ -2055,7 +2143,16 @@ def draw_page(page,scroll,surface):
     c = cairo.Context(s)
     color('0b141f')
     c.paint()
-    if airplane_on():
+    if alert_errors:
+        if airplane_on():
+            plane_icon(31,43)
+            if airplane_warning():
+                label(46,52,'!',20,gold,True)
+        color('ce3347')
+        c.arc(87,42,26,0,2*math.pi)
+        c.fill()
+        centered(87,50,str(alert_errors),21,white,42)
+    elif airplane_on():
         plane_icon(48,43)
         if airplane_warning():
             label(77,54,'!',30,gold,True)
@@ -2682,7 +2779,7 @@ def draw_list(page,scroll):
             stamp,source,message,priority = row
             label(58,y+38,time.strftime('%H:%M:%S',time.localtime(stamp)),20,muted)
             label(173,y+38,source,20,blue,True,175)
-            label(365,y+38,message,20,gold if priority<=4 else white,False,848)
+            label(365,y+38,message,20,'ff7884' if priority<=3 else gold if priority==4 else white,False,848)
     c.restore()
     if maximum:
         track = bottom-top
@@ -3119,10 +3216,13 @@ def navigate(target,direction=None):
     dim_menu = False
     if log_target:
         select_container(None)
+    if target==3:
+        acknowledge_alerts()
+        offset = 0
+        get_log()
     if target==page:
         return
     if target==3:
-        get_log()
         last_poll = -10
     transition = ('slide',direction or (1 if target>page else -1))
     page,offset = target,0
@@ -3179,7 +3279,9 @@ def gesture(start,end):
             transition=('scroll',old)
     elif max(abs(dx),abs(dy))<28:
         left,upper,w,h = tab_button()
-        if 121<=x<177 and 12<=y<73:
+        if alert_errors and 57<=x<117 and 12<=y<73:
+            navigate(3)
+        elif 121<=x<177 and 12<=y<73:
             rotate((angle+90)%360)
         elif left<=x<left+w and upper<=y<upper+h:
             modal = ('tabs',)
@@ -3547,6 +3649,10 @@ def display(fd,screen):
     global transition,modal,last_poll,ssc_until
     global requested_level,restart_target
     threading.Thread(target=watch_wifi,daemon=True).start()
+    threading.Thread(target=watch_alerts,daemon=True).start()
+    last_status = None
+    indicator_due = 0
+    previous_errors = 0
     sampler = ThreadPoolExecutor(max_workers=1,thread_name_prefix='metrics')
     metrics = animation = None
     frame_due = visibility_due = 0
@@ -3576,6 +3682,14 @@ def display(fd,screen):
         if finish_link():
             due = 0
         now = time.monotonic()
+        status = led_status(),recording
+        if status!=last_status or now>=indicator_due:
+            publish_indicator(now,status)
+            last_status,indicator_due = status,now+15
+        if previous_errors!=alert_errors:
+            previous_errors = alert_errors
+            drag.neighbours.clear()
+            dirty = True
         if now>=visibility_due:
             if dpms is None or not dpms.exists():
                 dpms = next(Path('/sys/class/drm').glob('card*-DSI-1/dpms'),None)

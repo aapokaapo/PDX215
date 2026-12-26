@@ -1,0 +1,104 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-2.0-only
+"""Render dashboard notifications without granting the UI raw PWM access."""
+import fcntl
+import os
+from pathlib import Path
+import signal
+import stat
+import time
+
+LED = Path('/sys/class/leds/rgb:status')
+STATE = Path('/run/pdx-dashboard/indicator')
+LOCK = Path('/run/pdx-led.lock')
+# Sagami single/mixed limits, scaled to the 511-step LPG (see pdx-led).
+RGB = {'green':(0,12,0),'red':(30,0,0),'amber':(50,20,0),'white':(50,54,36)}
+BREATH = (0,1,2,4,6,8,10,11,12,11,10,8,6,4,2,1,0,0,0,0)
+
+
+def frame(state,step):
+    # A six-second cycle. Keep the recording flash separate from alarms.
+    severity,recording = state
+    if recording and step==17:
+        return 'white',225
+    if severity=='error':
+        return 'red',511 if step in (0,2,10,12) else 0
+    if severity=='warning':
+        return 'amber',280 if step in (0,10) else 0
+    if severity=='ok':
+        return 'green',round(BREATH[step]*511/12)
+    return 'green',0
+
+
+def read_state():
+    try:
+        fd = os.open(STATE,os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW)
+        with os.fdopen(fd,'rb',buffering=0) as stream:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return 'idle',False
+            stamp,level,recording = stream.read(80).decode('ascii').split()
+            if 0<=time.monotonic()-float(stamp)<45:
+                return level,recording=='1'
+    except (OSError,ValueError):
+        pass
+    return 'idle',False
+
+
+class Lamp:
+    def __init__(self):
+        if (LED/'max_brightness').read_text().strip()!='511':
+            raise ValueError('Unexpected RGB resolution')
+        self.colors = (LED/'multi_index').read_text().split()
+        if sorted(self.colors)!=['blue','green','red']:
+            raise ValueError('Unexpected RGB channels')
+        self.previous = None
+        self.lock = LOCK.open('a')
+
+    def show(self,color,level):
+        try:
+            fcntl.flock(self.lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            return  # Battery and manual blink own the LED until they finish.
+        try:
+            if '[none]' not in (LED/'trigger').read_text():
+                self.previous = None
+                return
+            brightness = LED/'brightness'
+            intensity = LED/'multi_intensity'
+            current = int(brightness.read_text())
+            if current and (not self.previous or self.previous!=(intensity.read_text().strip(),current)):
+                self.previous = None  # Manual steady color, released with pdx-led off.
+                return
+            rgb = dict(zip(('red','green','blue'),RGB[color]))
+            values = ' '.join(str(rgb[ch]) for ch in self.colors)
+            if level and (not self.previous or values!=self.previous[0] or not current):
+                if current:
+                    brightness.write_text('0\n')
+                    current = 0
+                intensity.write_text(values+'\n')
+            if current!=level:
+                brightness.write_text(f'{level}\n')
+            self.previous = (values,level)
+        finally:
+            fcntl.flock(self.lock,fcntl.LOCK_UN)
+
+
+def main():
+    lamp = Lamp()
+    signal.signal(signal.SIGTERM,lambda *_: exit(0))
+    previous = None
+    try:
+        while True:
+            state = read_state()
+            if state!=previous:
+                start = time.monotonic()
+                previous = state
+            step = int((time.monotonic()-start)/.3)%20
+            lamp.show(*frame(state,step))
+            time.sleep(.3 if state!=('idle',False) else 1)
+    finally:
+        lamp.show('green',0)
+
+
+if __name__=='__main__':
+    main()

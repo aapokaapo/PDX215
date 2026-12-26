@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-2.0-only
+[Unit]
+Description=Xperia dashboard notification LED
+After=systemd-udev-trigger.service
+ConditionPathExists=/sys/class/leds/rgb:status/multi_intensity
+
+[Service]
+ExecStart=/usr/local/libexec/pdx-status-led
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/run /sys/class/leds/rgb:status
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+
+[Install]
+WantedBy=multi-user.target

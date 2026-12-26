@@ -76,6 +76,24 @@ Swipe between pages. Settings defaults to English and provides language, orienta
 
 The Podman page reflects the local user's workloads.
 
+## Notification LED
+
+The dashboard follows the same current-boot user journal as the Log tab,
+including while the display is off. The highest pending priority wins.
+
+| Signal | Meaning |
+| --- | --- |
+| Battery color for two seconds | Assistant key battery check |
+| Red double flash | Unread errors (journal priorities 0–3) |
+| Amber single flash | Unread warnings (priority 4) |
+| Green breathing | The log monitor is running with no pending alerts |
+
+Tap the red error count or open **Log** to acknowledge both errors and
+warnings. This keeps the journal entries intact. The heartbeat indicates
+log status only. The LED goes dark if the dashboard stops updating its
+status for 45 seconds. To disable automatic indications, run
+`sudo systemctl disable --now pdx-status-led.service`.
+
 ## Screen timeout
 
 The dashboard and hardware key service both read `/etc/pdx-idle.conf` through systemd. The defaults are 300 seconds before blanking and 30 seconds of dimming. Set either value to zero to disable that behavior. A nonzero blanking timeout must be at least ten seconds. Dimming starts no earlier than halfway through the timeout. A saved dashboard preference overrides these defaults.
