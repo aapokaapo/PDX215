@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 [Unit]
-Description=Discharge once to the configured Xperia charge limit on USB SDP
+Description=Guard the Xperia charge limit on USB SDP
 After=pdx-thermal.service
 BindsTo=pdx-thermal.service
 
@@ -8,6 +8,7 @@ BindsTo=pdx-thermal.service
 Type=exec
 RuntimeDirectory=pdx-usb-pause
 RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 ExecStart=/usr/bin/python3 -I -u /usr/local/libexec/pdx-usb-pause cycle
 ExecStopPost=/usr/bin/python3 -I -u /usr/local/libexec/pdx-usb-pause restore
 RuntimeMaxSec=4h

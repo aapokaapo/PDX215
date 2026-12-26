@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -I
 # SPDX-License-Identifier: GPL-2.0-only
-"""One discharge cycle on the tested USB 2.0 SDP configuration."""
+"""Keep the battery near its configured limit on a verified USB 2.0 SDP."""
 from pathlib import Path
 import subprocess
 import sys
@@ -65,18 +65,24 @@ def restore():
 
 
 def cycle():
+    # A previous stop may have coincided with a temporary USB disconnect.
+    if marker.exists():
+        restore()
+        return
     soc, target = battery()
-    if soc <= target:
+    if soc <= target + 5:
         return
     if not ready() or read(icl) != '500000':
-        raise RuntimeError('Requires a verified charge pause and a configured 500 mA SDP')
+        return
     marker.touch(exist_ok=False)
     try:
         icl.write_text('0\n')
         previous = None
+        nonzero = 0
         while True:
             if read(icl) != '0' or not ready():
-                raise RuntimeError('USB or battery conditions changed')
+                print('USB or battery conditions changed, ending discharge')
+                return
             soc, limit = battery()
             target = max(target, limit)  # Never extend a running discharge by lowering the setting.
             if soc != previous:
@@ -85,8 +91,15 @@ def cycle():
             if soc <= target:
                 return
             time.sleep(5)
-            if int(read(usb/'current_now')) != 0:
-                raise RuntimeError('USB current did not stay at zero')
+            current = int(read(usb/'current_now'))
+            if current:
+                nonzero += 1
+                print(f'USB input {current} uA, sample {nonzero}/3')
+                if nonzero >= 3:
+                    print('Persistent USB input, ending discharge')
+                    return
+            else:
+                nonzero = 0
     finally:
         restore()
 

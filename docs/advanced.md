@@ -164,24 +164,36 @@ panel. The phone installer uses [its own PID 1](../boot/init.c) for
 USB transfer, filesystem identity checks and protection of other partitions.
 Keep that initramfs paired with the Fedora image.
 
-## Discharge once to the dashboard charge limit
+## Automatic USB input pause
 
-When the battery is above the configured limit, pausing battery charging
-can leave the phone powered from USB. To temporarily run on battery while
-keeping the USB data connection, start the optional service on the phone.
+The dashboard charge limit controls battery charging. On a tested
+high-speed USB 2.0 standard downstream port (SDP) with a 500 mA input
+limit, the phone can also temporarily run on battery while keeping the
+USB data link. Enable the optional timer on the phone to check after
+boot and every 30 seconds while idle.
 
 ```sh
-sudo systemctl start pdx-usb-pause.service
+sudo systemctl enable --now pdx-usb-pause.timer
 sudo journalctl -u pdx-usb-pause.service -f
 ```
 
-This service supports the tested high-speed USB 2.0 standard downstream
-port (SDP) with a 500 mA input limit and a verified Battery Care pause.
-It does not start at boot. It checks the charge level every five seconds.
-Raising the dashboard limit can end a cycle earlier. Lowering the limit
-takes effect on the next cycle. The service ends at the target, when
-the operating conditions change, or after four hours. To stop it early,
-run `sudo systemctl stop pdx-usb-pause.service`.
+With the default 80% limit, a new discharge starts above 85%, once
+Battery Care confirms a zero charge current limit. At exactly 85% it
+does not start. An active cycle continues down to 80%. The start threshold
+tracks the dashboard limit plus five percentage points. At limits of 95%
+or 100%, the start threshold cannot be exceeded.
+
+During discharge the service checks every five seconds. Raising the
+dashboard limit can end a cycle earlier. Lowering it takes effect next
+cycle. Loss of the verified pause, a changed USB configuration or three
+consecutive nonzero input current readings ends the cycle. Each run is
+limited to four hours. The timer checks again after a cycle ends.
+To disable monitoring and restore input immediately, run both commands.
+
+```sh
+sudo systemctl disable --now pdx-usb-pause.timer
+sudo systemctl stop pdx-usb-pause.service
+```
 
 On exit, systemd also runs a recovery step. It restores 500 mA only
 on a configured high-speed SDP reporting sufficient current and a zero

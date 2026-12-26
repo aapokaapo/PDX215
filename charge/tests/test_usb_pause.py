@@ -38,7 +38,7 @@ class Pause(unittest.TestCase):
         self.assertFalse(self.g['marker'].exists())
 
     def test_no_extension(self):
-        self.g['battery'].side_effect = [(81, 80), (80, 50)]
+        self.g['battery'].side_effect = [(86, 80), (80, 50)]
         self.g['cycle']()
         self.g['time'].sleep.assert_not_called()
 
@@ -59,8 +59,8 @@ class Pause(unittest.TestCase):
 
     def test_no_pd(self):
         (self.g['usb']/'usb_type').write_text('SDP [PD]')
-        with self.assertRaises(RuntimeError):
-            self.g['cycle']()
+        self.g['cycle']()
+        self.assertFalse(self.g['marker'].exists())
         self.g['marker'].touch()
         self.g['icl'].write_text('0')
         with self.assertRaises(RuntimeError):
@@ -71,4 +71,45 @@ class Pause(unittest.TestCase):
         self.g['marker'].touch()
         self.g['icl'].write_text('0')
         self.g['restore']()
+        self.assertEqual(self.g['read'](self.g['icl']), '500000')
+
+    def test_strict_threshold_and_repeated_cycles(self):
+        for limit in range(50, 101, 5):
+            for soc in range(limit, min(limit+5, 100)+1):
+                self.g['battery'].side_effect = [(soc, limit)]
+                self.g['cycle']()
+                self.assertEqual(self.g['read'](self.g['icl']), '500000')
+        self.g['time'].sleep.assert_not_called()
+        for _ in range(2):
+            self.g['battery'].side_effect = [(86, 80), (85, 80), (81, 80), (80, 80)]
+            self.g['cycle']()
+            self.assertEqual(self.g['read'](self.g['icl']), '500000')
+        self.assertEqual(self.g['time'].sleep.call_count, 4)
+
+    def test_transient_usb_current(self):
+        values = iter([1000, 0, 1000, 1000, 0])
+        self.g['time'].sleep.side_effect = lambda _: (self.g['usb']/'current_now').write_text(str(next(values)))
+        self.g['battery'].side_effect = [(99, 80)] * 6 + [(80, 80)]
+        self.g['cycle']()
+        self.assertEqual(self.g['time'].sleep.call_count, 5)
+        self.assertEqual(self.g['read'](self.g['icl']), '500000')
+
+    def test_persistent_current(self):
+        (self.g['usb']/'current_now').write_text('450000')
+        self.g['battery'].side_effect = [(99, 80)] * 4
+        self.g['cycle']()
+        self.assertEqual(self.g['time'].sleep.call_count, 3)
+        self.assertEqual(self.g['read'](self.g['icl']), '500000')
+
+    def test_unverified_pause(self):
+        (self.g['bat']/'device/sony_charge_care').write_text('verified=0')
+        self.g['cycle']()
+        self.assertFalse(self.g['marker'].exists())
+        self.g['time'].sleep.assert_not_called()
+
+    def test_recover_before_new_cycle(self):
+        self.g['marker'].touch()
+        self.g['icl'].write_text('0')
+        self.g['cycle']()
+        self.g['battery'].assert_not_called()
         self.assertEqual(self.g['read'](self.g['icl']), '500000')

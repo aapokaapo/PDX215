@@ -57,7 +57,7 @@ install -Dm644 pdx-watchdog.conf /etc/systemd/system.conf.d/pdx-watchdog.conf
 install -Dm644 -t /usr/share/alsa/ucm2/conf.d/sm8350 Xperia-PDX215.conf Xperia-PDX215-HiFi.conf
 install -Dm644 pdx-keys.conf /etc/systemd/logind.conf.d/pdx-keys.conf
 install -Dm644 dashboard.conf /etc/systemd/system/getty@tty1.service.d/dashboard.conf
-install -m644 pdx-*.service pdx-poweroff.path /etc/systemd/system
+install -m644 pdx-*.service pdx-usb-pause.timer pdx-poweroff.path /etc/systemd/system
 install -Dm644 90-pdx-dashboard.rules /etc/udev/rules.d/90-pdx-dashboard.rules
 install -d /etc/sudoers.d
 echo 'dashboard ALL=(root) NOPASSWD: NOLOG_OUTPUT: /usr/local/libexec/pdx-wifi-share show, /usr/local/libexec/pdx-wifi-share start, /usr/local/libexec/pdx-wifi-share stop' > /etc/sudoers.d/pdx-wifi
