@@ -76,6 +76,19 @@ Swipe between pages. Settings defaults to English and provides language, orienta
 
 The Podman page reflects the local user's workloads.
 
+## Accelerator activity
+
+The Overview resource card shows CPU, memory, Hexagon status and the
+percentage of the last sampling interval each subsystem spent awake.
+NPU/CDSP uses the SM8350 CDSP sleep counter at 19.2 MHz and includes
+non-neural DSP work. VPU uses Venus runtime power management counters.
+An open video device can keep the VPU awake without processing frames.
+Neither percentage measures compute saturation. A dash indicates missing
+counters, a reset or the first sample after a gap.
+
+The dashboard receives a read-only descriptor for the CDSP counter from
+systemd. It does not need general access to debugfs.
+
 ## Notification LED
 
 The dashboard follows the same current-boot user journal as the Log tab,
@@ -86,7 +99,7 @@ including while the display is off. The highest pending priority wins.
 | Battery color for two seconds | Assistant key battery check |
 | Red double flash | Unread errors (journal priorities 0–3) |
 | Amber single flash | Unread warnings (priority 4) |
-| Green breathing | The log monitor is running with no pending alerts |
+| Green flash for 0.3 seconds every 15 seconds | The log monitor is running with no pending alerts |
 
 Tap the red error count or open **Log** to acknowledge both errors and
 warnings. This keeps the journal entries intact. The heartbeat indicates

@@ -13,20 +13,20 @@ STATE = Path('/run/pdx-dashboard/indicator')
 LOCK = Path('/run/pdx-led.lock')
 # Sagami single/mixed limits, scaled to the 511-step LPG (see pdx-led).
 RGB = {'green':(0,12,0),'red':(30,0,0),'amber':(50,20,0),'white':(50,54,36)}
-BREATH = (0,1,2,4,6,8,10,11,12,11,10,8,6,4,2,1,0,0,0,0)
+TICK = 0.3
 
 
 def frame(state,step):
-    # A six-second cycle. Keep the recording flash separate from alarms.
+    # Independent periods keep recording flashes between status pulses.
     severity,recording = state
-    if recording and step==17:
+    if recording and step%20==17:
         return 'white',225
     if severity=='error':
-        return 'red',511 if step in (0,2,10,12) else 0
+        return 'red',511 if step%10 in (0,2) else 0
     if severity=='warning':
-        return 'amber',280 if step in (0,10) else 0
-    if severity=='ok':
-        return 'green',round(BREATH[step]*511/12)
+        return 'amber',280 if step%10==0 else 0
+    if severity=='ok' and step%50==0:
+        return 'green',511
     return 'green',0
 
 
@@ -93,9 +93,10 @@ def main():
             if state!=previous:
                 start = time.monotonic()
                 previous = state
-            step = int((time.monotonic()-start)/.3)%20
+            step = int((time.monotonic()-start)/TICK)
             lamp.show(*frame(state,step))
-            time.sleep(.3 if state!=('idle',False) else 1)
+            deadline = start+(step+1)*TICK
+            time.sleep(max(0,deadline-time.monotonic()) if state!=('idle',False) else 1)
     finally:
         lamp.show('green',0)
 

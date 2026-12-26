@@ -43,6 +43,7 @@ test:
 	./out/tests/storage
 
 test-dashboard:
+	python3 -B dashboard/tests/test-status-led.py
 	python3 -B dashboard/tests/test-settings.py
 	python3 -B dashboard/tests/test-language.py
 	python3 -B dashboard/tests/test-charge.py

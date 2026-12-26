@@ -111,6 +111,53 @@ def charge_sample():
     return mode,read(power/'qcom-battmgr-bat/capacity'),temp
 
 
+# Venus runtime PM and CDSP subsystem sleep measure residency, not
+# arithmetic-unit saturation. Take deltas only across consecutive samples.
+activity = (None,None)
+previous_activity = None
+venus_power = Path('/sys/bus/platform/devices/aa00000.video-codec/power')
+
+
+def activity_counters(state):
+    fd = service_fd('cdsp')
+    sleep = None
+    if fd is not None and state=='running':
+        try:
+            stats = os.pread(fd,512,0)
+            match = re.search(rb'^Accumulated Duration: ([0-9]+)$',stats,re.M)
+            if match:
+                sleep = int(match[1])
+        except OSError:
+            pass
+    now = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+    try:
+        active = int(read(venus_power/'runtime_active_time'))
+        suspended = int(read(venus_power/'runtime_suspended_time'))
+        if read(venus_power/'runtime_status') not in ('active','suspended','suspending','resuming'):
+            active = suspended = None
+    except ValueError:
+        active = suspended = None
+    return now,sleep,active,suspended
+
+
+def activity_delta(old,new):
+    cdsp = vpu = None
+    if old is None or not 100_000_000 <= new[0]-old[0] <= 3_000_000_000:
+        return cdsp,vpu
+    if None not in (new[1],old[1]):
+        # SM8350 architectural counter runs at 19.2 MHz.
+        total = (new[0]-old[0])*19_200_000/1e9
+        idle = new[1]-old[1]
+        if 0<=idle<=total*1.01:
+            cdsp = max(0,100*(1-idle/total))
+    if None not in old[2:]+new[2:]:
+        busy = new[2]-old[2]
+        idle = new[3]-old[3]
+        if min(busy,idle)>=0 and busy+idle:
+            vpu = 100*busy/(busy+idle)
+    return cdsp,vpu
+
+
 def collect_metrics():
     # All slow sysfs and psutil calls run on the same sampling thread.
     # Keeping it alive also preserves psutil's per-thread CPU baseline.
@@ -138,12 +185,15 @@ def collect_metrics():
     freq = decimal(max(clocks),2)+' GHz' if clocks else '– GHz'
     dsp = next((read(p/'state') for p in Path('/sys/class/remoteproc').glob('*')
                 if read(p/'name') == 'cdsp'), '–')
-    return (cpu,psutil.virtual_memory(),psutil.disk_usage('/'),net,cores,freq,dsp,charge_sample())
+    return (cpu,psutil.virtual_memory(),psutil.disk_usage('/'),net,cores,freq,dsp,charge_sample(),activity_counters(dsp))
 
 
 def sample(metrics=None):
     global worker,last_poll,net,cores,freq,dsp,mem,disk,battery,temp,battery_mode
-    cpu,mem,disk,net,cores,freq,dsp,charge = metrics or collect_metrics()
+    global activity,previous_activity
+    cpu,mem,disk,net,cores,freq,dsp,charge,counters = metrics or collect_metrics()
+    activity = activity_delta(previous_activity,counters)
+    previous_activity = counters
     for hist,value in zip(history,(cpu,mem.percent,disk.percent)):
         hist.append(value)
     mode,battery,temp = charge
@@ -1847,9 +1897,21 @@ def history_bars(index,x,baseline,step,width,scale,ink):
     c.fill()
 
 
-def resource_card(mem,freq):
-    x,y,w,h = (20,89,508,160) if portrait else (36,104,390,260)
-    box(x,y,w,h)
+def resource_card(mem,freq,dsp):
+    x,y,w,h = (20,89,508,160) if portrait else (36,104,390,312)
+    box(x,y,w,h+(61 if portrait else 76))
+    box(x+18,y+h,w-36,1,'304153',0)
+    mid = y+h+(18 if portrait else 23)
+    icon('dsp',x+19,mid-10,23,mint if dsp=='running' else muted)
+    label(x+50,mid+7,'Hexagon / CDSP',18,white,True,158)
+    centered(x+w-87,mid+7,'Käynnissä' if dsp=='running' else dsp,17,
+             mint if dsp=='running' else muted,140)
+    baseline = mid+(32 if portrait else 36)
+    label(x+20,baseline,'Aktiiviaika',17,muted,False,112)
+    for i,(name,value) in enumerate(zip(('NPU/CDSP','VPU'),activity)):
+        text = decimal(value,1 if 0.05<=value<10 else 0)+' %' if value is not None else '–'
+        label(x+w-256+150*i,baseline,name+'  '+text,17,
+              (mint if i==0 else blue) if value is not None else muted,True,145 if i==0 else 96)
     if portrait:
         box(x+w/2,y+16,1,h-32,'304153',0)
     else:
@@ -1859,7 +1921,7 @@ def resource_card(mem,freq):
             ('Muisti','ram',blue,decimal((mem.total-mem.available)/1e9,2)+' GB',
              'Yhteensä   '+decimal(mem.total/1e9,2)+' GB'))):
         left = x+20+(i*w/2 if portrait else 0)
-        upper = y+(0 if portrait else i*h/2)
+        upper = y+(0 if portrait else 13+i*h/2)
         icon(mark,left,upper+14,25,hue)
         label(left+36,upper+35,name,21,white,True,176)
         label(left,upper+74,value,32,hue,True,210)
@@ -1892,7 +1954,7 @@ def overview_groups():
 
 
 def pod_card_rect():
-    return (20,918,508,184) if portrait else (443,104,390,388)
+    return (20,979,508,184) if portrait else (443,104,390,388)
 
 
 def pod_card():
@@ -1970,9 +2032,9 @@ def open_pod(px,py):
 
 
 def portrait_overview(mem,disk,freq,dsp):
-    resource_card(mem,freq)
+    resource_card(mem,freq,dsp)
     c.save()
-    c.translate(0,-85)
+    c.translate(0,-24)
     box(20,350,508,220)
     icon('disk',41,371)
     label(82,394,'Levytila',23,white,True)
@@ -2010,10 +2072,6 @@ def portrait_overview(mem,disk,freq,dsp):
         label(42,798,'Ei verkkoliitäntöjä',21,muted)
     c.restore()
     pod_card()
-    box(20,1114,508,49)
-    icon('dsp',40,1126,24)
-    label(76,1146,'Hexagon  /  CDSP',19,muted)
-    label(300,1146,'Käynnissä' if dsp=='running' else dsp,19,white,True,208)
 
 
 def portrait_row(page,y,h,row):
@@ -2187,7 +2245,7 @@ def draw_page(page,scroll,surface):
         if portrait:
             portrait_overview(mem,disk,freq,dsp)
         else:
-            resource_card(mem,freq)
+            resource_card(mem,freq,dsp)
             pod_card()
             x = 850
             box(x,104,390,260)
@@ -2201,11 +2259,6 @@ def draw_page(page,scroll,surface):
             label(x+24,242,decimal(disk.used/1e9)+' GB',31,white,True)
             label(x+24,283,'Kapasiteetti',19,muted)
             label(x+24,322,decimal(disk.total/1e9)+' GB',30,white,True)
-            box(x,380,390,112)
-            icon('dsp',x+24,397,26)
-            label(x+63,418,'Hexagon  /  CDSP',20,muted)
-            label(x+25,463,'Käynnissä' if dsp=='running' else dsp,25,white,True,340)
-            x = 36
             box(x,380,390,112)
             label(x+25,418,'Verkko',20,muted)
             draw_links(x)
@@ -3298,20 +3351,20 @@ def gesture(start,end):
             elif portrait and 20<=x<528:
                 if 89<=y<249:
                     modal=('cpu' if x<274 else 'ram',)
-                elif 265<=y<485:
+                elif 326<=y<546:
                     modal=('disk',)
-                elif 501<=y<902:
-                    if 354<=x<508 and 560<=y<614:
+                elif 562<=y<963:
+                    if 354<=x<508 and 621<=y<675:
                         share('show')
                     else:
                         navigate(1)
             elif not portrait:
-                if 36<=x<426 and 104<=y<364:
-                    modal=('cpu' if y<234 else 'ram',)
+                if 36<=x<426 and 104<=y<416:
+                    modal=('cpu' if y<260 else 'ram',)
                 elif 850<=x<1240 and 104<=y<364:
                     modal=('disk',)
-                elif 36<=x<426 and 380<=y<492:
-                    if 285<=x<=425 and 428<=y<492:
+                elif 850<=x<1240 and 380<=y<492:
+                    if 1104<=x<1225 and 433<=y<480:
                         share('show')
                     else:
                         navigate(1)

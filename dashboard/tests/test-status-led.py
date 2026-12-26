@@ -38,6 +38,17 @@ with tempfile.TemporaryDirectory() as tmp:
         assert {k for k,v in cycle if v}=={expected,'white'}
         assert cycle[17]==('white',225)
         assert not any(led['frame']((state,False),i)[0]=='white' for i in range(20))
+    assert led['TICK']==0.3
+    for state,interval,phases in [('ok',50,(0,)),('warning',10,(0,)),('error',10,(0,2))]:
+        for recording in (False,True):
+            for step in range(150):
+                color,level = led['frame']((state,recording),step)
+                if recording and step%20==17:
+                    assert (color,level)==('white',225)
+                elif step%interval in phases:
+                    assert level==(280 if state=='warning' else 511)
+                else:
+                    assert level==0
     lamp.show('red',511)
     assert (path/'multi_intensity').read_text().strip()=='0 0 30'
     with led['LOCK'].open() as key:

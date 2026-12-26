@@ -5,6 +5,14 @@ from pathlib import Path
 
 app = runpy.run_path(str(Path(__file__).resolve().parents[1].joinpath('pdx-dashboard')))
 g = app['gesture'].__globals__
+delta = g['activity_delta']
+old = (0,100,10,200)
+assert delta(old,(10**9,9600100,260,950))==(50,25)
+assert delta(old,(10**9,19200100,10,1200))==(0,0)
+assert delta(old,(10**9,100,1010,200))==(100,100)
+for new in [(10**9,None,None,None),(10**9,10,1,1),(10**9,32000100,10,200),
+            (0,100,10,200),(6*10**9,110,15,212)]:
+    assert delta(old,new)==(None,None)
 assert g['uptime_text'](59)=='00:00'
 assert g['uptime_text'](90060)=='1d 01:01'
 finger = app['Finger'](1643, 3839)
@@ -151,7 +159,9 @@ for dev,kind,mark in [('ztabc','ethernet','mesh'),('wg0','wireguard','vpn'),
 print('Shared network type icons OK')
 calls=[]
 g['share']=calls.append
-tap(355,455)
+tap(156,451)
+assert g['page']==0 and not g['modal'] and not calls
+tap(1169,455)
 assert calls==['show']
 for ap in (False,True):
     g['modal']=('wifi',dict(ap=ap,name='Test',matrix=[[False]*33 for i in range(33)]))
@@ -329,7 +339,9 @@ with TemporaryDirectory() as tmp:
     assert not g['modal']
     calls=[]
     g['share']=calls.append
-    tap(430,585)
+    tap(155,280)
+    assert g['page']==0 and not g['modal']
+    tap(430,646)
     assert calls==['show']
     g['modal']=('wifi',dict(ap=False,name='Test',matrix=[[False]*41 for _ in range(41)]))
     g['render']()
