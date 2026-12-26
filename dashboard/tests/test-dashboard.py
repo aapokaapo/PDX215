@@ -68,7 +68,7 @@ print('Swipe, tap, all tabs, languages, orientations and Podman OK')
 g.update(page=0,modal=None,transition=None)
 tap = lambda x,y: g['gesture']((x,y),(x,y))
 for i,name in enumerate(('cpu','ram','disk')):
-    tap(140+407*i,240)
+    tap(*[(140,165),(140,306),(954,240)][i])
     assert g['modal']==(name,)
     g['render']()
     tap(1060,85)
@@ -327,7 +327,7 @@ with TemporaryDirectory() as tmp:
     assert not g['modal']
     calls=[]
     g['share']=calls.append
-    tap(430,670)
+    tap(430,585)
     assert calls==['show']
     g['modal']=('wifi',dict(ap=False,name='Test',matrix=[[False]*41 for _ in range(41)]))
     g['render']()
@@ -431,6 +431,43 @@ with TemporaryDirectory() as tmp:
     g['load_settings']()
     assert g['visible_groups']==set(g['group_titles'])
 print('Four orientations, display and both input paths, sensor filters and persistence OK')
+
+# The overview ignores folded state and infra containers. A card tap expands
+# only the selected group and scrolls to it, including on later sheets.
+with patch.dict(g, page=0,modal=None,pod_error=False,pod_sheet=0,collapsed_pods=set()):
+    for angle in (0,90,180,270):
+        g['orient'](angle)
+        g.update(page=0,offset=0,pod_sheet=0,pods=[dict(Name='Demo',Id='one',Status='Running')],
+                 containers=[dict(Pod='one',State='running',Names=['api']),
+                             dict(Pod='one',State='running',IsInfra=True),
+                             dict(Pod='one',State='exited',Names=['db'])])
+        folded = g['collapsed_pods']
+        folded.add(('Podi','Demo'))
+        group, = g['overview_groups']()
+        assert group[:4]==('Podi','Demo','degraded',1) and len(group[4])==2
+        g['containers'][2].update(State='running',Status='Up (unhealthy)')
+        assert g['overview_groups']()[0][2:4]==('degraded',1)
+        g['render']()
+        x,y,w,h = g['pod_card_rect']()
+        tap(x+w/2,y+h-10)
+        assert g['page']==2 and ('Podi','Demo') not in folded
+        g.update(page=0,pods=[dict(Name=str(i),Id=str(i),Status='Running') for i in range(7)],
+                 containers=[dict(Pod=str(i),State='running',Names=['api']) for i in range(7)])
+        folded.update([('Podi','0'),('Podi','4')])
+        for _ in range(2 if g['portrait'] else 1):
+            g['render']()
+            tap(x+w-52,y+28)
+        g['render']()
+        tap(x+80,y+78)
+        assert g['page']==2 and ('Podi','4') not in folded and ('Podi','0') in folded
+        assert any(row[:2]==('Podi','4') for _,_,row in g['layout'](g['offset']))
+        g.update(page=0,pod_error=True)
+        g['render']()
+        assert not g['pod_targets']
+        g.update(pod_error=False,pods=[],containers=[dict(Names=['solo'],State='running')])
+        assert g['overview_groups']()[0][:4]==('Ryhmä','Itsenäiset kontit','running',1)
+        folded.clear()
+print('Overview Podman status, paging, expansion and scroll OK')
 
 cid = 'a'*64
 pod_list = [dict(Name='Demo',Status='Running',Id='p1'),

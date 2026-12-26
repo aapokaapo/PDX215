@@ -1369,7 +1369,7 @@ def rows():
     return view_rows(page)
 
 
-def pod_rows(pod_list,container_list):
+def pod_groups(pod_list,container_list):
     # Podman ps may return an empty PodName even when Pod has the full ID.
     groups = {}
     names = {}
@@ -1382,7 +1382,11 @@ def pod_rows(pod_list,container_list):
     for item in container_list:
         cid = item.get('Id') or item.get('ID')
         name = ', '.join(item.get('Names') or []) or (cid or '–')[:12]
-        row = ('Kontti',name,item.get('State') or '–',cid,bool(item.get('IsInfra')))
+        state = item.get('State') or '–'
+        if state.lower()=='running' and (item.get('Health')=='unhealthy' or
+                                         '(unhealthy)' in (item.get('Status') or '').lower()):
+            state = 'unhealthy'
+        row = ('Kontti',name,state,cid,bool(item.get('IsInfra')))
         pod_name = item.get('PodName')
         key = item.get('Pod') or names.get(pod_name,pod_name)
         if not key:
@@ -1392,15 +1396,18 @@ def pod_rows(pod_list,container_list):
         if key not in groups:
             groups[key] = (pod_name or key[:12],'–',[])
         groups[key][2].append(row)
+    for name,status,members in sorted(groups.values(),key=lambda g:g[0].casefold()):
+        yield 'Podi',name,status,members
+    if standalone:
+        yield 'Ryhmä','Itsenäiset kontit','',standalone
+
+
+def pod_rows(pod_list,container_list):
     result = []
-    def add_group(kind,name,status,members):
+    for kind,name,status,members in pod_groups(pod_list,container_list):
         result.append((kind,name,status,None,len(members)))
         if (kind,name) not in collapsed_pods:
             result.extend(sorted(members,key=lambda row:row[1].casefold()))
-    for name,status,members in sorted(groups.values(),key=lambda g:g[0].casefold()):
-        add_group('Podi',name,status,members)
-    if standalone:
-        add_group('Ryhmä','Itsenäiset kontit','',standalone)
     return result
 
 
@@ -1752,19 +1759,132 @@ def history_bars(index,x,baseline,step,width,scale,ink):
     c.fill()
 
 
-def portrait_overview(mem,disk,freq,dsp):
+def resource_card(mem,freq):
+    x,y,w,h = (20,89,508,160) if portrait else (36,104,390,260)
+    box(x,y,w,h)
+    if portrait:
+        box(x+w/2,y+16,1,h-32,'304153',0)
+    else:
+        box(x+18,y+h/2,w-36,1,'304153',0)
     for i,(name,mark,hue,value,detail) in enumerate((
             ('Suoritin','cpu',mint,decimal(history[0][-1])+' %','Nopein   '+freq),
             ('Muisti','ram',blue,decimal((mem.total-mem.available)/1e9,2)+' GB',
              'Yhteensä   '+decimal(mem.total/1e9,2)+' GB'))):
-        x = 20+i*261
-        box(x,89,247,245)
-        icon(mark,x+19,110,28)
-        label(x+59,133,name,23,white,True)
-        label(x+18,192,value,39,hue,True,215)
-        label(x+19,225,detail,18,muted,False,210)
-        history_bars(i,x+226,309,3.2,2,.58,hue)
+        left = x+20+(i*w/2 if portrait else 0)
+        upper = y+(0 if portrait else i*h/2)
+        icon(mark,left,upper+14,25,hue)
+        label(left+36,upper+35,name,21,white,True,176)
+        label(left,upper+74,value,32,hue,True,210)
+        label(left,upper+104,detail,18,muted,False,213)
+        if portrait:
+            history_bars(i,left+210,upper+140,3.2,2,.25,hue)
+        else:
+            history_bars(i,x+w-23,upper+100,2,1,.65,hue)
 
+
+pod_sheet = 0
+pod_targets = []
+
+
+def overview_groups():
+    if pod_error:
+        return []
+    result = []
+    for kind,name,status,members in pod_groups(pods,containers):
+        apps = [row for row in members if not row[4]]
+        running = sum(row[2].lower()=='running' for row in apps)
+        if any(row[2]=='unhealthy' for row in apps) and status.lower() in ('','running'):
+            status = 'degraded'
+        elif running!=len(apps) and status.lower() in ('','running'):
+            status = 'degraded' if running else 'stopped'
+        elif not status:
+            status = 'running' if apps else 'unknown'
+        result.append((kind,name,status,running,apps))
+    return result
+
+
+def pod_card_rect():
+    return (20,918,508,184) if portrait else (443,104,390,388)
+
+
+def pod_card():
+    global pod_targets
+    x,y,w,h = pod_card_rect()
+    box(x,y,w,h)
+    icon('pod',x+18,y+15,26,mint)
+    label(x+56,y+37,'Podman',22,white,True)
+    groups = overview_groups()
+    capacity = 2 if portrait else 4
+    pages = max(1,(len(groups)+capacity-1)//capacity)
+    current = pod_sheet%pages
+    start = current*capacity
+    visible = groups[start:start+capacity]
+    targets = []
+    if pages>1:
+        box(x+w-116,y+6,108,44,'284257',12)
+        centered(x+w-62,y+35,f'{current+1}/{pages}   ›',20,mint)
+        targets.append((x+w-120,y,120,56,'next'))
+    if not groups:
+        label(x+18,y+96,'Podman ei vastaa' if pod_error else 'Ei podeja tai kontteja',
+              21,gold if pod_error else muted,True,w-36)
+    row_h = (h-56)/capacity
+    for i,(kind,name,status,running,apps) in enumerate(visible):
+        count = len(apps)
+        upper = y+56+i*row_h
+        box(x+18,upper,w-36,1,'304153',0)
+        ink = mint if status.lower()=='running' and count else gold
+        text = pod_states.get(status.lower(),status)
+        if portrait:
+            label(x+18,upper+39,name,21,white,True,222,raw=kind=='Podi')
+            label(x+250,upper+39,text,18,ink,True,138)
+        else:
+            label(x+18,upper+33,name,22,white,True,w-62,raw=kind=='Podi')
+            label(x+18,upper+63,text,19,ink,True,w-150)
+        centered(x+w-78,upper+(39 if portrait else 63),f'{running}/{count}',19,ink,70)
+        label(x+w-32,upper+row_h/2+9,'›',27,mint,True)
+        targets.append((x,upper,w,row_h,(kind,name)))
+    if len(groups)==1:
+        # Use free space for individual workloads, with exceptions first.
+        kind,name,_,_,apps = groups[0]
+        apps.sort(key=lambda row:(row[2].lower()=='running',row[1].casefold()))
+        line = 52 if portrait else 46
+        start_y = y+56+row_h
+        for i,(_,title,state,_,_) in enumerate(apps):
+            mid = start_y+line*(i+.5)
+            if mid+line/2>y+h:
+                break
+            ink = mint if state.lower()=='running' else gold
+            box(x+22,mid-4,8,8,ink,4)
+            label(x+42,mid+7,title,18,white,False,w-217,raw=True)
+            label(x+w-159,mid+7,pod_states.get(state.lower(),state),17,ink,True,142)
+        targets = [(x,y,w,h,(kind,name))]
+    # Neighbour previews must not replace the live page's hit targets.
+    if page==0:
+        pod_targets = targets
+
+
+def open_pod(px,py):
+    global offset,pod_sheet
+    target = next((key for x,y,w,h,key in pod_targets if x<=px<x+w and y<=py<y+h),None)
+    if target=='next':
+        pod_sheet += 1
+        return
+    navigate(2)
+    if target and not pod_error:
+        collapsed_pods.discard(target)
+        items = rows()
+        position = 0
+        for row in items:
+            if row[:2]==target:
+                offset = min(position,scroll_limit(2,items))
+                break
+            position += row_height(2,row)
+
+
+def portrait_overview(mem,disk,freq,dsp):
+    resource_card(mem,freq)
+    c.save()
+    c.translate(0,-85)
     box(20,350,508,220)
     icon('disk',41,371)
     label(82,394,'Levytila',23,white,True)
@@ -1800,16 +1920,12 @@ def portrait_overview(mem,disk,freq,dsp):
         label(359,yy,'↑ '+rate(tx),17,blue,True,148)
     if not links:
         label(42,798,'Ei verkkoliitäntöjä',21,muted)
-    for i,(mark,title,value,detail) in enumerate((
-            ('pod','Podman','Ei yhteyttä' if pod_error else f'{len(containers)} konttia',
-             '' if pod_error else f'Podeja   {len(pods)}'),
-            ('dsp','Hexagon','Käynnissä' if dsp=='running' else dsp,'CDSP'))):
-        x = 20+261*i
-        box(x,1003,247,160)
-        icon(mark,x+18,1025,27)
-        label(x+56,1048,title,22,white,True)
-        label(x+18,1101,value,27,white,True,210)
-        label(x+19,1137,detail,19,muted)
+    c.restore()
+    pod_card()
+    box(20,1114,508,49)
+    icon('dsp',40,1126,24)
+    label(76,1146,'Hexagon  /  CDSP',19,muted)
+    label(300,1146,'Käynnissä' if dsp=='running' else dsp,19,white,True,208)
 
 
 def portrait_row(page,y,h,row):
@@ -1959,57 +2075,39 @@ def draw_page(page,scroll,surface):
     c.restore()
     label(W-98 if portrait else 1150,52,time.strftime('%H:%M'),27,white,True)
     if page == 0:
-        used = mem.total - mem.available
         if portrait:
             portrait_overview(mem,disk,freq,dsp)
         else:
-            for i, (name, mark, hue) in enumerate(zip(
-                    ['Suoritin','Muisti','Levytila'], ['cpu','ram','disk'], [mint,blue,gold])):
-                x = 36+i*407
-                box(x,104,390,260)
-                icon(mark,x+25,127)
-                label(x+66,149,name,24,white,True)
-                if i == 2:
-                    cx,cy = x+278,245
-                    arc(cx,cy,76,1,'304153')
-                    if disk.used:
-                        arc(cx,cy,76,disk.used/disk.total,hue)
-                    pct = decimal(100*disk.used/disk.total)+' %'
-                    c.select_font_face("Cantarell",0,1)
-                    c.set_font_size(27)
-                    label(cx-c.text_extents(pct).x_advance/2,cy+11,pct,27,hue,True)
-                    label(x+24,203,'Käytössä',19,muted)
-                    label(x+24,242,decimal(disk.used/1e9)+' GB',31,white,True)
-                    label(x+24,283,'Kapasiteetti',19,muted)
-                    label(x+24,322,decimal(disk.total/1e9)+' GB',30,white,True)
-                    continue
-                main_value = decimal(history[0][-1])+' %' if i==0 else decimal(used/1e9,2)+' GB'
-                detail = ('Nopein ydin   '+freq if i==0 else
-                          'Yhteensä   '+decimal(mem.total/1e9,2)+' GB')
-                label(x+23,216,main_value,48,hue,True)
-                label(x+25,253,detail,22,muted)
-                history_bars(i,x+359,335,5,3,.65,hue)
-            for i, (name, status) in enumerate([
-                    ('Verkko', next((v[0] for d,v in wireless.items() if devices.get(d,('',))[0]=='wifi'),None) or
-                     '  ·  '.join(n for n,v in net.items() if v[0]) or 'Ei yhteyttä'),
-                    ('Podman', 'Ei yhteyttä' if pod_error else f'Podeja {len(pods)}   Kontteja {len(containers)}'),
-                    ('Hexagon  /  CDSP', 'Käynnissä' if dsp == 'running' else dsp)]):
-                x = 36+i*407
-                box(x, 380, 390, 112)
-                if i:
-                    icon(('','pod','dsp')[i],x+24,397,26)
-                label(x+(63 if i else 25), 418, name, 20, muted)
-                if i==0:
-                    draw_links(x)
-                    rx,tx = physical_rates()
-                    label(x+22,447,status,20,white,True,220,raw=status!="Ei yhteyttä")
-                    label(x+22,477,'↓ '+rate(rx),16,mint,True,111)
-                    label(x+137,477,'↑ '+rate(tx),16,blue,True,111)
-                else:
-                    label(x+25,463,status,25,white,True,340)
-                if not i:
-                    box(x+254,433,121,47,'294959',13)
-                    label(x+270,464,'Wi-Fi QR',20,mint,True)
+            resource_card(mem,freq)
+            pod_card()
+            x = 850
+            box(x,104,390,260)
+            icon('disk',x+25,127)
+            label(x+66,149,'Levytila',24,white,True)
+            arc(x+278,245,76,1,'304153')
+            if disk.used:
+                arc(x+278,245,76,disk.used/disk.total,gold)
+            centered(x+278,256,decimal(100*disk.used/disk.total)+' %',27,gold)
+            label(x+24,203,'Käytössä',19,muted)
+            label(x+24,242,decimal(disk.used/1e9)+' GB',31,white,True)
+            label(x+24,283,'Kapasiteetti',19,muted)
+            label(x+24,322,decimal(disk.total/1e9)+' GB',30,white,True)
+            box(x,380,390,112)
+            icon('dsp',x+24,397,26)
+            label(x+63,418,'Hexagon  /  CDSP',20,muted)
+            label(x+25,463,'Käynnissä' if dsp=='running' else dsp,25,white,True,340)
+            x = 36
+            box(x,380,390,112)
+            label(x+25,418,'Verkko',20,muted)
+            draw_links(x)
+            rx,tx = physical_rates()
+            status = (next((v[0] for d,v in wireless.items() if devices.get(d,('',))[0]=='wifi'),None)
+                      or '  ·  '.join(n for n,v in net.items() if v[0]) or 'Ei yhteyttä')
+            label(x+22,447,status,20,white,True,220,raw=status!='Ei yhteyttä')
+            label(x+22,477,'↓ '+rate(rx),16,mint,True,111)
+            label(x+137,477,'↑ '+rate(tx),16,blue,True,111)
+            box(x+254,433,121,47,'294959',13)
+            label(x+270,464,'Wi-Fi QR',20,mint,True)
     elif page==5:
         draw_settings()
     else:
@@ -3079,27 +3177,30 @@ def gesture(start,end):
             navigate(5)
         elif page==4 and top<=y<bottom:
             volume_tap(x,y)
-        elif portrait and page==0:
-            if 89<=y<334 and (20<=x<267 or 281<=x<528):
-                modal=('cpu' if x<267 else 'ram',)
-            elif 350<=y<570 and 20<=x<528:
-                modal=('disk',)
-            elif 586<=y<987 and 20<=x<528:
-                if 354<=x<508 and 645<=y<699:
-                    share('show')
-                else:
-                    navigate(1)
-            elif 1003<=y<1163 and 20<=x<267:
-                navigate(2)
-        elif page==0 and 36<=x<1240:
-            i=int((x-36)//407)
-            if 104<=y<364:
-                modal=(('cpu','ram','disk')[i],)
-            elif 380<=y<492 and i<2:
-                if i==0 and 285<=x<=425 and 428<=y<492:
-                    share('show')
-                else:
-                    navigate(i+1)
+        elif page==0:
+            left,upper,w,h = pod_card_rect()
+            if left<=x<left+w and upper<=y<upper+h:
+                open_pod(x,y)
+            elif portrait and 20<=x<528:
+                if 89<=y<249:
+                    modal=('cpu' if x<274 else 'ram',)
+                elif 265<=y<485:
+                    modal=('disk',)
+                elif 501<=y<902:
+                    if 354<=x<508 and 560<=y<614:
+                        share('show')
+                    else:
+                        navigate(1)
+            elif not portrait:
+                if 36<=x<426 and 104<=y<364:
+                    modal=('cpu' if y<234 else 'ram',)
+                elif 850<=x<1240 and 104<=y<364:
+                    modal=('disk',)
+                elif 36<=x<426 and 380<=y<492:
+                    if 285<=x<=425 and 428<=y<492:
+                        share('show')
+                    else:
+                        navigate(1)
         elif page==1 and sim_available and (355<=x<528 and 87<=y<147 if portrait else 1010<=x<1242 and 93<=y<147):
             pin_request()
         elif page==2 and log_target:
