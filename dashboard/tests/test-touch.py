@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Replay Samsung FIFO frames without accessing hardware."""
+import os
 import runpy
+from tempfile import TemporaryDirectory
 from pathlib import Path
 
 app = runpy.run_path(str(Path(__file__).resolve().parents[1].joinpath('pdx-touch')))
@@ -23,3 +25,30 @@ def read(reg, n):
 app['events'].__globals__['read'] = read
 assert len(list(app['events']())) == 65 and not frames
 print('Samsung coordinate and FIFO replay OK')
+
+
+def reject(controller, number):
+    try:
+        app['verify_adapter'](controller, os.makedev(89, number))
+    except SystemExit:
+        return
+    raise AssertionError('unsafe adapter accepted')
+
+
+for number in (3, 4, 12):
+    with TemporaryDirectory() as tmp:
+        controller = Path(tmp)/'990000.i2c'
+        reject(controller, number)
+        bus = controller/f'i2c-{number}'
+        node = bus/'i2c-dev'/bus.name
+        node.mkdir(parents=True)
+        (node/'dev').write_text(f'89:{number}\n')
+        app['verify_adapter'](controller, os.makedev(89, number))
+        reject(controller, 0)
+        client = bus/f'{number}-0048'
+        client.mkdir()
+        reject(controller, number)
+        client.rmdir()
+        (controller/'i2c-0').mkdir()
+        reject(controller, number)
+print('Touch adapter identity and ownership OK')

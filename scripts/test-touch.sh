@@ -4,8 +4,11 @@
 set -euo pipefail
 [[ $EUID == 0 && $# == 0 ]] || { echo "Run as root, without arguments" >&2; exit 1; }
 grep -Fzxq sony,pdx215-generic /sys/firmware/devicetree/base/compatible
-bus=/sys/bus/platform/devices/990000.i2c/i2c-3
-client=$bus/3-0048
+adapter=$(realpath -e /dev/pdxtouch)
+[[ $adapter =~ ^/dev/i2c-([0-9]+)$ && -c $adapter ]]
+number=${BASH_REMATCH[1]}
+bus=/sys/bus/platform/devices/990000.i2c/i2c-$number
+client=$bus/$number-0048
 [[ -d $bus && ! -e $client && -w $bus/new_device && -w $bus/delete_device ]]
 [[ $(realpath "$bus/of_node") == /sys/firmware/devicetree/base/soc@0/geniqup@9c0000/i2c@990000 ]]
 systemctl is-active --quiet pdx-touch.service

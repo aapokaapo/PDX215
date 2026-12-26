@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: GPL-2.0-only
 [Unit]
 Description=Read Sagami touch gestures for the local dashboard
-ConditionPathExists=/sys/bus/platform/devices/990000.i2c/i2c-3
-ConditionPathExists=!/sys/bus/i2c/devices/3-0048
+ConditionPathExists=/dev/pdxtouch
+ConditionPathExistsGlob=!/sys/bus/platform/devices/990000.i2c/i2c-*/[0-9]*-0048
 
 [Service]
 Type=exec
-OpenFile=/dev/i2c-3:touch
+OpenFile=/dev/pdxtouch:touch
 ExecStart=/usr/local/libexec/pdx-touch
 DynamicUser=yes
 Group=pdx-dashboard
@@ -20,7 +20,7 @@ ProtectKernelModules=yes
 ProtectControlGroups=yes
 NoNewPrivileges=yes
 DevicePolicy=closed
-DeviceAllow=/dev/i2c-3 rw
+DeviceAllow=/dev/pdxtouch rw
 CapabilityBoundingSet=
 RestrictAddressFamilies=AF_UNIX
 Restart=on-failure

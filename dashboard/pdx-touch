@@ -60,10 +60,21 @@ def publish(name, values):
     tmp.replace(run/name)
 
 
-def main():
-    bus = Path('/sys/bus/platform/devices/990000.i2c/i2c-3')
-    if not bus.is_dir() or (bus/'3-0048').exists() or os.fstat(3).st_rdev != os.stat('/dev/i2c-3').st_rdev:
+def verify_adapter(controller, device):
+    # Compare the inherited descriptor against the physical controller in sysfs.
+    buses = list(controller.glob('i2c-[0-9]*'))
+    if len(buses) != 1:
+        raise SystemExit('missing or ambiguous touch adapter')
+    bus = buses[0]
+    number = bus.name[4:]
+    dev = bus/'i2c-dev'/bus.name/'dev'
+    if (not number.isdecimal() or (bus/f'{number}-0048').exists() or
+            dev.read_text().strip() != f'{os.major(device)}:{os.minor(device)}'):
         raise SystemExit('wrong adapter or kernel driver present')
+
+
+def main():
+    verify_adapter(Path('/sys/bus/platform/devices/990000.i2c'), os.fstat(3).st_rdev)
     fcntl.ioctl(3,0x703,0x48)  # I2C_SLAVE, never FORCE
     if (read(0x55,1)!=b'\x20' or read(0x52,3).hex()!='ac3792' or
             read(0x23,11)[:4].hex()!='066c0f00'):
