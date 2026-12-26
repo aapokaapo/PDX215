@@ -743,12 +743,19 @@ needed and run the following command from the same checkout.
 sudo flock -n /run/pdx-speakers/ready python3 -B -m fedora.tests.speaker_music "$USER" 16 --gain-trace
 ```
 
-This locks the protected hardware level at its starting value of 20.
-It leaves PipeWire volume unchanged. Each second it reads the two
-candidate gain paths and the attenuation word from each amplifier.
-Any reduction, disagreement or read failure stops the test. Reads are
-sequential and can miss brief changes. A pass establishes a baseline
-only. It does not show that the limiter will engage under load.
+This locks the protected hardware level at its starting value of 20
+and leaves PipeWire volume unchanged. One second of silence precedes
+and follows the 16 seconds of music. A separate worker samples both
+gain paths and the attenuation word every 100 ms. The original heartbeat
+and battery checks still run once per second.
+
+The test stops on a reduction, inconsistent readings, a read failure
+or a missed sampling deadline. On completion, check the per-channel
+median and maximum intervals. Each GAIN row includes the sample index,
+side and elapsed seconds at read completion. The first index is zero.
+Channel reads are sequential and can miss brief changes. A pass
+establishes a baseline only. It does not show that the limiter will
+engage under load.
 
 ## Audio and charging checks
 

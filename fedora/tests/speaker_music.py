@@ -2,7 +2,10 @@
 """Finite PipeWire soak at the quiet default. Run from a trusted checkout."""
 from array import array
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from statistics import median
+from threading import Event
 import math
 from pathlib import Path
 import pwd
@@ -47,6 +50,53 @@ def guard(pair):
     return temp
 
 
+GAIN_PERIOD = 0.1
+MAX_GAP = 0.2
+
+
+def monitor_gains(stop, trace, proc):
+    """Sample independently of the blocking PipeWire writer and console."""
+    rows = []
+    origin = time.monotonic()
+    try:
+        while not stop.is_set():
+            deadline = origin + len(rows) * GAIN_PERIOD
+            p.require(deadline - origin < 21, "Gain trace timeout")
+            pair = {}
+            for side in "LR":
+                values = trace(side)
+                stamp = time.monotonic() - origin
+                if rows:
+                    p.require(stamp - rows[-1][side][0] <= MAX_GAP, side + " gain trace gap")
+                pair[side] = (stamp, values[7], values[0], *values[-(len(p.GAIN_SLOTS)+1):])
+            rows.append(pair)
+            delay = deadline + GAIN_PERIOD - time.monotonic()
+            p.require(delay > 0, "Missed gain sampling deadline")
+            stop.wait(delay)
+        return rows
+    except BaseException:
+        # Interrupt even a blocked pipe write. The caller propagates the original failure.
+        if proc.poll() is None:
+            proc.terminate()
+        raise
+
+
+def report_gains(rows):
+    p.require(len(rows) >= 160, "Incomplete gain trace")
+    for side in "LR":
+        times = [pair[side][0] for pair in rows]
+        gaps = [b-a for a, b in zip(times, times[1:])]
+        p.require(times[-1]-times[0] >= 15.8 and min(gaps) > 0 and max(gaps) <= MAX_GAP,
+                  side + " incomplete gain coverage")
+        print(f"{side} gain samples {len(times)}, median {median(gaps)*1000:.2f} ms, "
+              f"max {max(gaps)*1000:.2f} ms")
+    print("GAIN sample side elapsed_s S18 S22 S50 S51 S52 S53 S54 S55 ATTENUATION")
+    for i, pair in enumerate(rows):
+        for side in "LR":
+            stamp, *values = pair[side]
+            print("GAIN", i, side, round(stamp, 6), *values)
+
+
 def play(user, seconds, *, gain_trace=False):
     p.require(seconds in (16, 3600), "Invalid test length")
     p.require(not gain_trace or seconds == 16, "Gain trace requires the short test")
@@ -65,12 +115,20 @@ def play(user, seconds, *, gain_trace=False):
             read, _ = stack.enter_context(p.locked_element(p.VOLUME))
             p.require(read() == 20, "Volume changed before trace")
             trace = stack.enter_context(p.thermal_reader(mapped=True, gains=True))
-            print("GAIN second side S18 S22 S50 S51 S52 S53 S54 S55 ATTENUATION", flush=True)
+            pool = stack.enter_context(ThreadPoolExecutor(max_workers=1))
+            stop = Event()
         proc = stack.enter_context(sp.Popen(cmd+[
             "pw-cat", "--playback", "--raw", "--rate=48000", "--channels=2",
             "-P", "{ node.dont-fallback = true node.dont-reconnect = true }",
             "--format=s16", "--target="+SINK, "-"], stdin=sp.PIPE))
+        worker = None
         try:
+            if gain_trace:
+                # Prepare the DSP before the first read, then cover the buffered tail.
+                silence = bytes(4*p.RATE)
+                proc.stdin.write(silence)
+                proc.stdin.flush()
+                worker = pool.submit(monitor_gains, stop, trace, proc)
             start = time.monotonic()
             previous = None
             for second in range(seconds):
@@ -87,21 +145,30 @@ def play(user, seconds, *, gain_trace=False):
                 temp = guard(previous)
                 if gain_trace:
                     p.require(read() == 20, "Volume changed during trace")
-                    for side in "LR":
-                        values = trace(side)
-                        print("GAIN", second+1, side, values[7], values[0],
-                              *values[-(len(p.GAIN_SLOTS)+1):], flush=True)
+                    if worker.done():
+                        worker.result()
                 elapsed = time.monotonic()-start
                 p.require(second-1 < elapsed < second+4, "Playback timing drift")
                 print(second+1, round(elapsed, 3), temp, *previous["L"], *previous["R"], flush=True)
+            if gain_trace:
+                proc.stdin.write(silence)
+                proc.stdin.flush()
+                stop.set()
+                rows = worker.result()
             proc.stdin.close()
             p.require(proc.wait(timeout=5) == 0, "PipeWire playback failed")
         finally:
+            if worker is not None:
+                stop.set()
+                worker.result()
             if proc.poll() is None:
                 proc.terminate()
     p.check_shutdown()
     p.expect(p.VOLUME, "20")
-    print("PASS", seconds, "seconds", seconds*p.RATE, "frames", flush=True)
+    if gain_trace:
+        report_gains(rows)
+    print("PASS", seconds, "seconds", seconds*p.RATE,
+          "music frames plus 2 s silence" if gain_trace else "frames", flush=True)
 
 
 if __name__ == "__main__":

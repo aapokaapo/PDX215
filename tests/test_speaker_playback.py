@@ -30,6 +30,30 @@ class Immediate:
 
 
 class TestSpeakerPlayback(unittest.TestCase):
+    def test_gain_timestamps(self):
+        rows = [{s: (i/10 + skew, *([0]*9)) for s, skew in (("L", 0), ("R", .015))}
+                for i in range(160)]
+        with redirect_stdout(StringIO()) as output:
+            music.report_gains(rows)
+        self.assertIn("median 100.00 ms", output.getvalue())
+        self.assertIn("GAIN 159 R 15.915 ", output.getvalue())
+        with self.assertRaisesRegex(RuntimeError, "Incomplete"):
+            music.report_gains(rows[:-1])
+        rows[-1]["L"] = (16.1,)
+        with self.assertRaisesRegex(RuntimeError, "coverage"):
+            music.report_gains(rows)
+
+    @patch.object(music.time, "monotonic", side_effect=[0, .04, .11, .11])
+    def test_gain_trace_deadline(self, clock):
+        proc = Mock()
+        proc.poll.return_value = None
+        stop = Mock()
+        stop.is_set.return_value = False
+        with self.assertRaisesRegex(RuntimeError, "deadline"):
+            music.monitor_gains(stop, lambda side: [0]*26, proc)
+        proc.terminate.assert_called_once_with()
+        stop.wait.assert_not_called()
+
     def test_gain_trace_stops_on_read_failure(self):
         with self.assertRaisesRegex(RuntimeError, "short test"):
             music.play("test", 3600, gain_trace=True)
