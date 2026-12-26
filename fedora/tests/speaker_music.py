@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Finite PipeWire soak at the quiet default. Run from a trusted checkout."""
 from array import array
+import argparse
+from contextlib import ExitStack
 import math
 from pathlib import Path
 import pwd
 import subprocess as sp
-import sys
 import time
 
 from fedora.tests import speaker_playback as p
@@ -46,8 +47,9 @@ def guard(pair):
     return temp
 
 
-def play(user, seconds):
+def play(user, seconds, *, gain_trace=False):
     p.require(seconds in (16, 3600), "Invalid test length")
+    p.require(not gain_trace or seconds == 16, "Gain trace requires the short test")
     fragment = score()
     uid = pwd.getpwnam(user).pw_uid
     p.require(uid > 0, "Use a regular PipeWire session")
@@ -57,8 +59,17 @@ def play(user, seconds):
     p.expect(p.VOLUME, "20")
     info = sp.check_output(cmd+["wpctl", "inspect", "@DEFAULT_AUDIO_SINK@"], text=True)
     p.require(f'node.name = "{SINK}"' in info, "Wrong output")
-    with sp.Popen(cmd+["pw-cat", "--playback", "--raw", "--rate=48000", "--channels=2",
-                       "--format=s16", "--target="+SINK, "-"], stdin=sp.PIPE) as proc:
+    with ExitStack() as stack:
+        if gain_trace:
+            stack.enter_context(p.cleanup_on_exit())
+            read, _ = stack.enter_context(p.locked_element(p.VOLUME))
+            p.require(read() == 20, "Volume changed before trace")
+            trace = stack.enter_context(p.thermal_reader(mapped=True, gains=True))
+            print("GAIN second side S18 S22 S50 S51 S52 S53 S54 S55 ATTENUATION", flush=True)
+        proc = stack.enter_context(sp.Popen(cmd+[
+            "pw-cat", "--playback", "--raw", "--rate=48000", "--channels=2",
+            "-P", "{ node.dont-fallback = true node.dont-reconnect = true }",
+            "--format=s16", "--target="+SINK, "-"], stdin=sp.PIPE))
         try:
             start = time.monotonic()
             previous = None
@@ -74,6 +85,12 @@ def play(user, seconds):
                 with p.dsp_words() as word:
                     previous = p.read_pair(word, previous, p.METRICS)
                 temp = guard(previous)
+                if gain_trace:
+                    p.require(read() == 20, "Volume changed during trace")
+                    for side in "LR":
+                        values = trace(side)
+                        print("GAIN", second+1, side, values[7], values[0],
+                              *values[-(len(p.GAIN_SLOTS)+1):], flush=True)
                 elapsed = time.monotonic()-start
                 p.require(second-1 < elapsed < second+4, "Playback timing drift")
                 print(second+1, round(elapsed, 3), temp, *previous["L"], *previous["R"], flush=True)
@@ -88,4 +105,9 @@ def play(user, seconds):
 
 
 if __name__ == "__main__":
-    play(sys.argv[1], int(sys.argv[2]))
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("user")
+    parser.add_argument("seconds", type=int, choices=(16, 3600))
+    parser.add_argument("--gain-trace", action="store_true",
+                        help="Check direct XM gains during the 16-second test (requires debugfs)")
+    play(**vars(parser.parse_args()))

@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 from fedora import speaker_status as status
+from fedora.tests import speaker_music as music
 from fedora.tests import speaker_playback as probe
 
 
@@ -29,6 +30,27 @@ class Immediate:
 
 
 class TestSpeakerPlayback(unittest.TestCase):
+    def test_gain_trace_stops_on_read_failure(self):
+        with self.assertRaisesRegex(RuntimeError, "short test"):
+            music.play("test", 3600, gain_trace=True)
+        proc = Mock(stdin=BytesIO())
+        proc.poll.return_value = None
+        trace = Mock(side_effect=RuntimeError("L thermal read failed"))
+        with (patch.object(music, "score", return_value=bytes(192000)),
+              patch.object(music.pwd, "getpwnam", return_value=Mock(pw_uid=1000)),
+              patch.object(music.sp, "check_output", return_value=f'node.name = "{music.SINK}"'),
+              patch.object(music.sp, "Popen", return_value=nullcontext(proc)),
+              patch.object(probe, "check_idle"), patch.object(probe, "expect"),
+              patch.object(probe, "locked_element", return_value=nullcontext((lambda: 20, None))),
+              patch.object(probe, "thermal_reader", return_value=nullcontext(trace)),
+              patch.object(probe, "dsp_words", return_value=nullcontext()),
+              patch.object(probe, "read_pair"), patch.object(music, "guard"),
+              redirect_stdout(StringIO()) as output,
+              self.assertRaisesRegex(RuntimeError, "thermal read failed")):
+            music.play("test", 16, gain_trace=True)
+        proc.terminate.assert_called_once_with()
+        self.assertNotIn("PASS", output.getvalue())
+
     @patch.object(probe, "expect")
     def test_amplifier_bus_discovery(self, expect):
         with tempfile.TemporaryDirectory() as tmp:
@@ -505,18 +527,28 @@ class TestSpeakerPlayback(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "level-20"):
             probe.run(32, headroom=17, trace_mode=True, logger_mode=True)
 
-    def test_muted_gains(self):
+    def test_checked_gains(self):
         positions = dict(zip((*probe.GAIN_SLOTS, "attenuation"), range(7)))
         unity = 0x7fffff
         words = (unity, unity, unity, 0, unity, 524288, unity)
         read = Mock(side_effect=words)
-        self.assertEqual(probe.muted_gains(read, positions), words)
+        self.assertEqual(probe.checked_gains(read, positions), words)
         self.assertEqual(read.call_args_list,
                          [call(i, 0x02801618 + 4*i) for i in range(6)] +
                          [call(6, 0x02800378)])
         for i in (0, 1, 2, 4, 5, 6):
             with self.subTest(i=i), self.assertRaises(RuntimeError):
-                probe.muted_gains(Mock(side_effect=words[:i]+(0,)+words[i+1:]), positions)
+                probe.checked_gains(Mock(side_effect=words[:i]+(0,)+words[i+1:]), positions)
+        for path, attenuation, message in (
+                (unity//2, unity//2, "Reduced DSP gain"),
+                (unity, unity//2, "disagree"),
+                (unity//2, unity, "disagree"),
+                (unity, unity+1, "Invalid gain")):
+            data = (unity, path, path, 0, unity, 524288, attenuation)
+            with self.subTest(data=data), self.assertRaisesRegex(RuntimeError, message):
+                probe.checked_gains(Mock(side_effect=data), positions)
+        with self.assertRaises(OSError):
+            probe.checked_gains(Mock(side_effect=OSError("read failed")), positions)
 
     def test_thermal_slots(self):
         slots = (3, 38, 13, 14, 15, 18, 43, 46, 44, 47, 22, 23, 47, 44, 46, 43, 41, 42, 13)

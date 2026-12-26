@@ -736,6 +736,20 @@ temperature words. Require a final PASS with both amplifiers suspended.
 This checks playback stability at a quiet level. It cannot certify
 the thermal limiter.
 
+For a 16-second check with direct DSP readings, mount debugfs first if
+needed and run the following command from the same checkout.
+
+```sh
+sudo flock -n /run/pdx-speakers/ready python3 -B -m fedora.tests.speaker_music "$USER" 16 --gain-trace
+```
+
+This locks the protected hardware level at its starting value of 20.
+It leaves PipeWire volume unchanged. Each second it reads the two
+candidate gain paths and the attenuation word from each amplifier.
+Any reduction, disagreement or read failure stops the test. Reads are
+sequential and can miss brief changes. A pass establishes a baseline
+only. It does not show that the limiter will engage under load.
+
 ## Audio and charging checks
 
 The image enables BlueZ, the PipeWire sockets and WirePlumber. Before BlueZ
