@@ -3,7 +3,7 @@
 from array import array
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from statistics import median
 from threading import Event
 import math
@@ -54,14 +54,14 @@ GAIN_PERIOD = 0.1
 MAX_GAP = 0.2
 
 
-def monitor_gains(stop, trace, proc):
+def monitor_gains(stop, trace, proc, *, timeout=21):
     """Sample independently of the blocking PipeWire writer and console."""
     rows = []
     origin = time.monotonic()
     try:
         while not stop.is_set():
             deadline = origin + len(rows) * GAIN_PERIOD
-            p.require(deadline - origin < 21, "Gain trace timeout")
+            p.require(deadline - origin < timeout, "Gain trace timeout")
             pair = {}
             for side in "LR":
                 values = trace(side)
@@ -97,6 +97,13 @@ def report_gains(rows):
             print("GAIN", i, side, round(stamp, 6), *values)
 
 
+def close_audio_pipe(stream):
+    # Popen.__exit__ closes stdin again. A failed flush there would mask
+    # the DSP exception that caused the reader to terminate playback.
+    with suppress(BrokenPipeError):
+        stream.close()
+
+
 def play(user, seconds, *, gain_trace=False):
     p.require(seconds in (16, 3600), "Invalid test length")
     p.require(not gain_trace or seconds == 16, "Gain trace requires the short test")
@@ -121,6 +128,7 @@ def play(user, seconds, *, gain_trace=False):
             "pw-cat", "--playback", "--raw", "--rate=48000", "--channels=2",
             "-P", "{ node.dont-fallback = true node.dont-reconnect = true }",
             "--format=s16", "--target="+SINK, "-"], stdin=sp.PIPE))
+        stack.callback(close_audio_pipe, proc.stdin)
         worker = None
         try:
             if gain_trace:

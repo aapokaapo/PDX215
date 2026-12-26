@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Host checks. Never open a PCM or mixer."""
 from concurrent.futures import Future
-from contextlib import nullcontext, redirect_stdout
+from contextlib import ExitStack, nullcontext, redirect_stdout
+import os
 from io import BytesIO, StringIO
 from pathlib import Path
 import struct
@@ -30,6 +31,16 @@ class Immediate:
 
 
 class TestSpeakerPlayback(unittest.TestCase):
+    def test_pipe_close_preserves_monitor_failure(self):
+        reader, writer = os.pipe()
+        os.close(reader)
+        with self.assertRaisesRegex(RuntimeError, "DSP stop"), ExitStack() as stack:
+            pipe = stack.enter_context(os.fdopen(writer, "wb"))
+            stack.callback(music.close_audio_pipe, pipe)
+            pipe.write(b"buffered")
+            raise RuntimeError("DSP stop")
+        self.assertTrue(pipe.closed)
+
     def test_gain_timestamps(self):
         rows = [{s: (i/10 + skew, *([0]*9)) for s, skew in (("L", 0), ("R", .015))}
                 for i in range(160)]
