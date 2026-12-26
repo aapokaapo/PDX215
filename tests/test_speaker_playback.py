@@ -713,7 +713,7 @@ class TestSpeakerPlayback(unittest.TestCase):
         for side in "LR":
             route[side + " Protected Speaker Switch"] = "on"
             route[side + " PCM Source"] = "1"
-            route[side + " Analog PCM Volume"] = "0"
+            route[side + " Analog PCM Volume"] = "18"
             route[side + " Digital PCM Volume"] = "449"
         route["Protected Speaker Playback Volume"] = "20"
         control.side_effect = route.__getitem__

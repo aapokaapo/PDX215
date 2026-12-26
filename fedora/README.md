@@ -133,6 +133,10 @@ wpctl status
 
 WirePlumber uses the UCM speaker route at 48 kHz in stereo. Software
 mixing leaves the protected hardware level under separate control.
+**On upgrade, begin at a low volume with the phone away from your ears.**
+The kernel now selects Sony's regular stereo analog gain at playback
+start. The nominal increase over earlier builds is 18 dB at the same
+digital and software mixer levels.
 An excursion warning indicates a logged event. Overtemperature,
 abnormal mute or loss of DSP supervision still stops the pair.
 The opt-in diagnostics stop on any recorded excursion.
@@ -190,9 +194,10 @@ Level 20 requests −46 dB during playback. Level 0 requests mute.
 
 The [CS35L41 gain scale](https://lists.openwall.net/linux-kernel/2024/04/10/1177)
 starts at +0.5 dB and advances by 1 dB per index. Both analog controls
-use index 0. The installed protection profiles specify +18.5 dB, matching
-index 18 on the stock media route. The reported −18 dB difference is
-expected here. **Do not compensate for it.** This check cannot establish
+use index 0 at idle. The reported −18 dB difference is expected at idle.
+During protected stereo playback the kernel selects index 18 on each
+channel, matching the +18.5 dB protection profile. It restores index 0
+on shutdown. Leave the raw controls alone. This check cannot establish
 coil temperature, DSP limiting or a higher safe output level.
 
 #### Verifying the transfer on a provisioned phone
@@ -258,8 +263,8 @@ alsaucm -c hw:XperiaPDX215 set _verb HiFi set _enadev Speaker
 aplay -D plughw:XperiaPDX215,0 stereo.wav
 ```
 
-Use a 48 kHz stereo WAV for testing. The kernel enforces minimum analog
-gain and checks the calibration of both channels.
+Use a 48 kHz stereo WAV for testing. The kernel verifies both analog gain
+fields and checks the calibration of both channels.
 
 The side keys adjust the speakers while both calibrated amplifiers are
 active. When they are idle the keys adjust screen brightness in steps
@@ -279,7 +284,7 @@ Any remaining increase and live increases use 1/8 dB steps at least
 20 ms apart.
 Decreases and mute apply on the next check without a ramp.
 The requested value is separate from the raw digital volume readback,
-which returns to mute on stop. Leave both analog gain controls at zero.
+which returns to mute on stop. The kernel manages both analog gain controls.
 These commands show the setting, select level 17 and mute the pair.
 
 ```sh

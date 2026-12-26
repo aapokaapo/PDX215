@@ -66,7 +66,7 @@ def check_route(active, index=20, ramp=False):
     for side in "LR":
         expect(side + " Protected Speaker Switch", "on")
         expect(side + " PCM Source", "1")
-        expect(side + " Analog PCM Volume", "0")
+        expect(side + " Analog PCM Volume", "18" if active else "0")
         name = side + " Digital PCM Volume"
         target = 129 + 16 * index if active else 0
         if active and ramp:
