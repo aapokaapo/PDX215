@@ -30,6 +30,28 @@ class Immediate:
 
 class TestSpeakerPlayback(unittest.TestCase):
     @patch.object(probe, "expect")
+    def test_amplifier_bus_discovery(self, expect):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            driver = root / "sys/bus/i2c/drivers/cs35l41"
+            maps = root / "sys/kernel/debug/regmap"
+            for side, chip in (("L", "5-0040"), ("R", "5-0041")):
+                node = driver / chip / "of_node"
+                node.mkdir(parents=True)
+                (node / "sound-name-prefix").write_bytes(side.encode() + b"\0")
+                (node / "cirrus,subsystem-id").write_bytes(b"sony-pdx215\0")
+                (maps / chip).mkdir(parents=True)
+                for name in ("range", "registers"):
+                    (maps / chip / name).touch()
+            with patch.object(probe, "Path", lambda path: root / path.lstrip("/")):
+                (driver / "4-0040").mkdir()
+                self.assertEqual(probe.amplifier_maps(),
+                                 {"L": maps / "5-0040", "R": maps / "5-0041"})
+                (driver / "4-0041").mkdir()
+                with self.assertRaisesRegex(RuntimeError, "ambiguous"):
+                    probe.amplifier_maps()
+
+    @patch.object(probe, "expect")
     @patch.object(probe, "check_route")
     def test_prime_one_buffer(self, route, expect):
         for fault in (None, "writei", "start", "nonblock", "drain", "state"):
@@ -183,6 +205,8 @@ class TestSpeakerPlayback(unittest.TestCase):
     @patch.object(probe, "check_idle")
     @patch.object(probe, "installed_tuning", return_value={"L": (), "R": ()})
     @patch.object(probe, "expect")
+    @patch.object(probe.Path, "glob", return_value=[Path("4-0040")])
+    @patch.object(probe.Path, "is_dir", return_value=True)
     @patch.object(probe.Path, "is_file", return_value=True)
     @patch.object(probe, "check_shutdown")
     @patch.object(probe, "verify_idle_logger")

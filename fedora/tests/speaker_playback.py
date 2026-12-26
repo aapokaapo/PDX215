@@ -959,8 +959,14 @@ def verify_ym(directory, expected, side):
 
 def amplifier_maps():
     maps = {}
-    for side, chip in (("L", "4-0040"), ("R", "4-0041")):
-        node = Path("/sys/bus/i2c/drivers/cs35l41") / chip / "of_node"
+    driver = Path("/sys/bus/i2c/drivers/cs35l41")
+    buses = [bus for dev in driver.glob("*-0040")
+             if (bus := dev.name.removesuffix("-0040")).isdigit()
+             and (driver / f"{bus}-0041").is_dir()]
+    require(len(buses) == 1, "Missing or ambiguous CS35L41 pair")
+    for side, address in (("L", "0040"), ("R", "0041")):
+        chip = f"{buses[0]}-{address}"
+        node = driver / chip / "of_node"
         require((node / "sound-name-prefix").read_bytes() == side.encode() + b"\0" and
                 (node / "cirrus,subsystem-id").read_bytes() == b"sony-pdx215\0",
                 "Unexpected amplifier mapping")
