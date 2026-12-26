@@ -5,6 +5,8 @@ from pathlib import Path
 
 app = runpy.run_path(str(Path(__file__).resolve().parents[1].joinpath('pdx-dashboard')))
 g = app['gesture'].__globals__
+assert g['uptime_text'](59)=='00:00'
+assert g['uptime_text'](90060)=='1d 01:01'
 finger = app['Finger'](1643, 3839)
 
 
