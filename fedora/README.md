@@ -143,8 +143,15 @@ The opt-in diagnostics stop on any recorded excursion.
 
 With the power sensor group enabled, open **Sensors → Speakers**.
 Tap − or + to change the protected stereo level by one step before or
-during playback. The display shows the requested level and kernel maximum.
+during playback. The dashboard and side keys use the XQ-BC52 music speaker curve from
+`/etc/audio/sku_lahaina/audio_policy_volumes.xml` on the vendor partition.
+Zero mutes. Fedora samples the curve at 15 positions from −44 to 0 dB,
+rounded to the nearest 2 dB. Older kernels capped at 20 keep their own scale.
+
 Use `pdx-speaker-volume get`, `down` or `up` from the active console.
+Use `pdx-speaker-volume raw` for the underlying ALSA setting. Reading a
+nonstandard level displays the nearest nonzero step without changing it.
+
 The side keys adjust volume while both amplifiers are active and brightness
 otherwise. Start quietly. High levels are experimental and DSP limiting
 has not been verified under load.

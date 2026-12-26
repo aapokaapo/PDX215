@@ -136,11 +136,31 @@ esac
         key(direction)
         assert int(volume.read_text())==target and int(level.read_text())==32
     maximum.write_text('43')
-    for target in [*range(21,44),43]:
+    # Reconstruct the stock Sony speaker curve independently of the helper.
+    knots = [(1,-4400),(43,-2800),(73,-800),(100,0)]
+    targets = [0]
+    for i in range(15):
+        x = 1 + 99*i//14
+        for (a,y),(b,z) in zip(knots,knots[1:]):
+            if a <= x <= b:
+                targets.append(round(43 + (y+(z-y)*(x-a)/(b-a))/200))
+                break
+    assert len(set(targets)) == 16 and targets[-1] == 43
+    def read_level(op='get'):
+        return subprocess.check_output([control,op],cwd=work,text=True).strip()
+    assert read_level()=='1 15' and read_level('raw')=='20 43'
+    for i in [*range(1,16),15]:
         key('up')
-        assert int(volume.read_text())==target and int(level.read_text())==32
-    key('down')
-    assert int(volume.read_text())==42
+        assert int(volume.read_text())==targets[i] and int(level.read_text())==32
+        assert read_level()==f'{i} 15'
+    for i in range(14,-1,-1):
+        key('down')
+        assert int(volume.read_text())==targets[i] and read_level()==f'{i} 15'
+    for op,want in [('down',31),('up',34)]:
+        volume.write_text('32')
+        assert read_level()=='8 15' and volume.read_text()=='32'
+        key(op)
+        assert int(volume.read_text())==want
     volume.write_text('0')
     key('down')
     assert int(volume.read_text())==0 and int(level.read_text())==32
@@ -156,7 +176,7 @@ esac
     mixer.chmod(0o700)
     (work/'fail-read').unlink()
     for op,want in [('get',0),('up',1),('down',0)]:
-        assert subprocess.check_output([control,op],cwd=work,text=True)==f'{want} 43\n'
+        assert subprocess.check_output([control,op],cwd=work,text=True)==f'{want} 15\n'
     assert int(level.read_text())==96
     assert subprocess.run([control,'43'],cwd=work).returncode==2
     (work/'pdx-speakers/ready').unlink()

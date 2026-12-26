@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # A single step on the calibrated stereo control. Never change codec gain.
 set -eu
-case "${1-}" in get|up|down) ;; *) exit 2 ;; esac
+case "${1-}" in get|raw|up|down) ;; *) exit 2 ;; esac
 # Both the system key hook and the unprivileged dashboard can lock the
 # calibration marker without granting either user write access to it.
 exec 8</run/pdx-speakers/ready
@@ -16,14 +16,50 @@ read_volume() {
     [ "$value" -ge 0 ] && [ "$value" -le "$maximum" ]
 }
 read_volume
+# XQ-BC52 sku_lahaina AUDIO_STREAM_MUSIC / DEVICE_CATEGORY_SPEAKER.
+# Sample (1,-44), (43,-28), (73,-8), (100,0) dB at 15 positions.
+# Each entry is a protected ALSA index, rounded to the closest 2 dB.
+levels="21 22 24 25 26 28 29 31 34 36 38 40 41 42 43"
 target=$value
-case "$1" in
-    up) if [ "$value" -lt "$maximum" ]; then target=$((value+1)); fi ;;
-    down) if [ "$value" -gt 0 ]; then target=$((value-1)); fi ;;
-esac
+if [ "$maximum" = 43 ] && [ "$1" != raw ]; then
+    # External mixer writes can fall between positions. Never snap on get.
+    step=0
+    index=0
+    distance=44
+    for level in $levels; do
+        index=$((index+1))
+        case "$1" in
+            up)
+                if [ "$level" -le "$value" ] && [ "$level" != 43 ]; then continue; fi
+                target=$level
+                step=$index
+                break ;;
+            down)
+                if [ "$level" -ge "$value" ]; then break; fi
+                target=$level
+                step=$index ;;
+            get)
+                if [ "$value" = 0 ]; then break; fi
+                delta=$((level-value))
+                if [ "$delta" -lt 0 ]; then delta=$((-delta)); fi
+                if [ "$delta" -ge "$distance" ]; then break; fi
+                distance=$delta
+                step=$index ;;
+        esac
+    done
+    if [ "$step" = 0 ]; then target=0; fi
+    display="$step 15"
+else
+    # Older kernels have a hard cap below the first Sony position.
+    case "$1" in
+        up) if [ "$value" -lt "$maximum" ]; then target=$((value+1)); fi ;;
+        down) if [ "$value" -gt 0 ]; then target=$((value-1)); fi ;;
+    esac
+    display="$target $maximum"
+fi
 if [ "$target" != "$value" ]; then
     /usr/bin/amixer -q -c XperiaPDX215 cset "$ctl" "$target"
     read_volume
     [ "$value" = "$target" ]
 fi
-printf '%s %s\n' "$value" "$maximum"
+printf '%s\n' "$display"

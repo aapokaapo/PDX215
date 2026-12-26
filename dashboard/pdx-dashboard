@@ -1241,7 +1241,7 @@ def speaker_volume(op):
         data = subprocess.check_output(['/usr/local/bin/pdx-speaker-volume',op],
                                        timeout=2,stderr=subprocess.DEVNULL,text=True)
         level,maximum = map(int,data.split())
-        if maximum in (20,43) and 0<=level<=maximum:
+        if maximum in (15,20,43) and 0<=level<=maximum:
             return level,maximum
     except (OSError,ValueError,subprocess.SubprocessError):
         pass
