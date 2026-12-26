@@ -546,7 +546,7 @@ def wifi_rates(lines):
 
 def radio():
     shown = modal
-    if shown and shown[0]=='wifi':
+    if wifi_link is None and shown and shown[0]=='wifi':
         ids = output('nmcli','-g','GENERAL.CON-UUID','device','show','wlp1s0')
         if shown[1]['uid'] and ids != [shown[1]['uid']] and modal is shown:
             share_results.append((shown,None))
@@ -2471,7 +2471,62 @@ def draw_list(page,scroll):
 
 share_results = collections.deque()
 share_until = 0
-share_busy = False
+share_busy = None
+wifi_link = None  # None until the NM watcher is ready, empty tuple when offline.
+wifi_cache = None
+
+
+def watch_wifi():
+    # Keep libnm and its callbacks on their own context. Only the UI owns the cache.
+    try:
+        import gi
+        gi.require_version('NM','1.0')
+        from gi.repository import GLib, NM
+        context = GLib.MainContext.new()
+        context.push_thread_default()
+    except (ImportError,ValueError,RuntimeError):
+        return
+    try:
+        client = NM.Client.new(None)
+    except GLib.Error:
+        return
+
+    handlers = []
+    previous = None
+
+    def update(*args):
+        nonlocal previous
+        for obj,handler in handlers:
+            obj.handler_disconnect(handler)
+        handlers.clear()
+        device = client.get_device_by_iface('wlp1s0')
+        link = ()
+        if device:
+            for signal_name in ('notify::state','notify::active-connection'):
+                handlers.append((device,device.connect(signal_name,update)))
+            active = device.get_active_connection()
+            if active:
+                handlers.append((active,active.connect('notify::state',update)))
+            if (active and device.get_state()==NM.DeviceState.ACTIVATED
+                    and active.get_state()==NM.ActiveConnectionState.ACTIVATED):
+                profile = active.get_connection()
+                if profile:
+                    handlers.append((profile,profile.connect('changed',profile_changed)))
+                link = (active.get_uuid(),active.get_path())
+        if previous!=link:
+            previous = link
+            share_results.append((('wifi-link',),link))
+
+    def profile_changed(*args):
+        # NM also signals changes when nmcli requests secrets. Never start a
+        # new request solely because a profile changed during a read.
+        share_results.append((('wifi-profile',),previous))
+
+    client.connect('device-added',update)
+    client.connect('device-removed',update)
+    client.connect('notify::nm-running',update)
+    update()
+    GLib.MainLoop.new(context,False).run()
 
 
 sim_available = Path('/usr/local/libexec/pdx-sim-pin').is_file()
@@ -2572,26 +2627,83 @@ def pin_tap(x,y):
                 return
 
 
-def share(op):
-    global modal,share_busy,share_until
+def share(op,background=False):
+    global modal,share_busy,share_until,wifi_cache
+    if not background:
+        share_until = time.monotonic()+45
+        if op=='show' and wifi_cache is not None:
+            modal = wifi_cache
+            return
     if share_busy:
+        if not background and op=='show':
+            modal = share_busy
+            share_until = time.monotonic()+80
         return
-    share_busy = True
-    share_until = time.monotonic()+80
-    token = ('sharing',op)
-    modal = token
+    if op=='show' and wifi_link==():
+        modal = ('wifi',dict(uid='',name='',matrix=[],ap=False))
+        return
+    if op!='show':
+        wifi_cache = None
+    token = ('sharing',op,wifi_link)
+    share_busy = token
+    if not background:
+        share_until = time.monotonic()+80
+        modal = token
 
     def request():
         try:
             raw = subprocess.check_output(
                 ['sudo','-n','/usr/local/libexec/pdx-wifi-share',op],
                 stderr=subprocess.DEVNULL,timeout=75)
-            result = ('wifi',json.loads(raw))
+            data = json.loads(raw)
+            if not isinstance(data,dict) or not {'uid','name','matrix','ap'} <= data.keys():
+                raise ValueError()
+            result = ('wifi',data)
         except (ValueError,OSError,subprocess.SubprocessError):
             result = ('wifi-error',)
         share_results.append((token,result))
 
     threading.Thread(target=request,daemon=True).start()
+
+
+def finish_share(token,result):
+    global modal,share_busy,share_until,last_poll,wifi_link,wifi_cache
+    if token[0]=='wifi-profile':
+        if share_busy or result!=wifi_link:
+            return False
+        wifi_cache = None
+        if modal and modal[0] in ('wifi','wifi-confirm'):
+            modal = None
+            return True
+        return False
+    if token[0]=='wifi-link':
+        # Reconnecting the same UUID must invalidate an in-flight read too.
+        wifi_link = result
+        wifi_cache = None
+        if modal and modal[0] in ('wifi','wifi-confirm'):
+            modal = None
+        if wifi_link and not share_busy:
+            share('show',background=True)
+        return True
+    if token[0]=='sharing':
+        share_busy = None
+        last_poll = -10
+        stale = token[1]=='show' and token[2] is not wifi_link
+        if stale:
+            if wifi_link:
+                share('show',background=token is not modal)
+                return True
+            result = None
+        elif result[0]=='wifi' and wifi_link:
+            if result[1]['uid']!=wifi_link[0]:
+                result = ('wifi-error',)
+            elif result[1]['matrix']:
+                wifi_cache = result
+    if token is not modal:
+        return False
+    modal = result
+    share_until = time.monotonic()+45
+    return True
 
 
 def qr(matrix,cx,cy):
@@ -3194,8 +3306,9 @@ def main():
 
 def display(fd,screen):
     os.write(1,b'\033[2J\033[?25l')
-    global transition,modal,share_busy,share_until,last_poll,ssc_until
+    global transition,modal,last_poll,ssc_until
     global requested_level,restart_target
+    threading.Thread(target=watch_wifi,daemon=True).start()
     sampler = ThreadPoolExecutor(max_workers=1,thread_name_prefix='metrics')
     metrics = animation = None
     frame_due = visibility_due = 0
@@ -3219,15 +3332,7 @@ def display(fd,screen):
             last_poll, due, dirty = -10, 0, True
             drag.neighbours.clear()
         while share_results:
-            token,result = share_results.popleft()
-            if token[0]=='sharing':
-                share_busy = False
-                last_poll = -10
-            if token is modal:
-                modal = result
-                share_until = time.monotonic()+45
-                dirty = True
-            del token,result
+            dirty |= finish_share(*share_results.popleft())
         if finish_link():
             due = 0
         now = time.monotonic()

@@ -94,6 +94,15 @@ The default is `N`. The parameter is read-only after boot.
 The dashboard still renders to the internal framebuffer. Detecting a DP
 monitor does not automatically mirror that framebuffer or route audio.
 
+### Wi-Fi QR cache
+
+The dashboard prepares the QR matrix in memory after NetworkManager
+activates Wi-Fi, including an already active connection at startup.
+Opening Wi-Fi QR reuses the result. A disconnect, a new connection or a
+profile change invalidates it. If the NetworkManager bindings are
+unavailable, the dashboard requests a code on demand. Treat the displayed
+code as a password. The dashboard does not save it to a file.
+
 ### NFC reader (experimental)
 
 Run `pdx-nfc` to check registration of the built-in NXP controller on I2C15.
@@ -110,7 +119,10 @@ Exit status 0 indicates a detected target, 2 means timeout and 1 indicates
 a setup or controller error. Run `pdx-nfc` again to verify power is off.
 
 The QEMU build check verifies Linux NFC family discovery and the missing
-controller response. It cannot verify the phone's wiring or RF performance.
+controller response. On an XQ-BC52 development handset, a physical tag
+was detected on the second attempt using a longer polling window.
+The controller returned to the powered-off state. Tag contents were
+not tested.
 
 ### Cellular data (experimental)
 
