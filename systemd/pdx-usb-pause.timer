@@ -4,7 +4,7 @@ Description=Check for excess Xperia charge on USB SDP
 
 [Timer]
 OnBootSec=30s
-OnUnitInactiveSec=30s
+OnUnitInactiveSec=5s
 AccuracySec=1s
 
 [Install]

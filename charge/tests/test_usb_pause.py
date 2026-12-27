@@ -16,7 +16,7 @@ class Pause(unittest.TestCase):
         for name in ('power', 'usb', 'bat', 'udc', 'icl', 'marker'):
             self.g[name] = base/name
         self.g['time'] = Mock()
-        self.g['battery'] = Mock(side_effect=[(100, 80), (81, 80), (80, 80)])
+        self.g['battery'] = Mock(side_effect=[(82, 80), (80, 80), (79, 80)])
         self.g['icl'].write_text('500000')
         self.g['udc'].mkdir()
         for path, text in {
@@ -37,10 +37,11 @@ class Pause(unittest.TestCase):
         self.assertEqual(self.g['read'](self.g['icl']), '500000')
         self.assertFalse(self.g['marker'].exists())
 
-    def test_no_extension(self):
-        self.g['battery'].side_effect = [(86, 80), (80, 50)]
+    def test_setting_change(self):
+        self.g['battery'].side_effect = [(82, 80), (80, 75), (79, 80)]
         self.g['cycle']()
-        self.g['time'].sleep.assert_not_called()
+        self.g['time'].sleep.assert_called_once_with(5)
+        self.assertEqual(self.g['read'](self.g['icl']), '500000')
 
     def test_invalid_sample(self):
         self.g['battery'].side_effect = [(91, 80), ValueError()]
@@ -73,23 +74,28 @@ class Pause(unittest.TestCase):
         self.g['restore']()
         self.assertEqual(self.g['read'](self.g['icl']), '500000')
 
-    def test_strict_threshold_and_repeated_cycles(self):
+    def test_threshold_and_repeated_cycles(self):
+        sleep = self.g['time'].sleep
+        sleep.side_effect = lambda _: self.assertEqual(self.g['read'](self.g['icl']), '0')
         for limit in range(50, 101, 5):
-            for soc in range(limit, min(limit+5, 100)+1):
-                self.g['battery'].side_effect = [(soc, limit)]
+            with self.subTest(limit=limit):
+                below = (limit-1, limit)
+                at = (limit, limit)
+                self.g['battery'].side_effect = [below]
                 self.g['cycle']()
-                self.assertEqual(self.g['read'](self.g['icl']), '500000')
-        self.g['time'].sleep.assert_not_called()
-        for _ in range(2):
-            self.g['battery'].side_effect = [(86, 80), (85, 80), (81, 80), (80, 80)]
-            self.g['cycle']()
-            self.assertEqual(self.g['read'](self.g['icl']), '500000')
-        self.assertEqual(self.g['time'].sleep.call_count, 4)
+                sleep.assert_not_called()
+                for _ in range(2):
+                    self.g['battery'].side_effect = [at, at, below]
+                    self.g['cycle']()
+                    sleep.assert_called_once_with(5)
+                    sleep.reset_mock()
+                    self.assertEqual(self.g['read'](self.g['icl']), '500000')
+                    self.assertFalse(self.g['marker'].exists())
 
     def test_transient_usb_current(self):
         values = iter([1000, 0, 1000, 1000, 0])
         self.g['time'].sleep.side_effect = lambda _: (self.g['usb']/'current_now').write_text(str(next(values)))
-        self.g['battery'].side_effect = [(99, 80)] * 6 + [(80, 80)]
+        self.g['battery'].side_effect = [(99, 80)] * 6 + [(79, 80)]
         self.g['cycle']()
         self.assertEqual(self.g['time'].sleep.call_count, 5)
         self.assertEqual(self.g['read'](self.g['icl']), '500000')

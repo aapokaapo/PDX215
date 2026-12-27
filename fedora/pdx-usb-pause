@@ -70,7 +70,7 @@ def cycle():
         restore()
         return
     soc, target = battery()
-    if soc <= target + 5:
+    if soc < target:
         return
     if not ready() or read(icl) != '500000':
         return
@@ -83,12 +83,11 @@ def cycle():
             if read(icl) != '0' or not ready():
                 print('USB or battery conditions changed, ending discharge')
                 return
-            soc, limit = battery()
-            target = max(target, limit)  # Never extend a running discharge by lowering the setting.
-            if soc != previous:
-                print(f'Battery {soc}%, stopping at {target}%')
-                previous = soc
-            if soc <= target:
+            soc, target = battery()
+            if (soc, target) != previous:
+                print(f'Battery {soc}%, restore USB below {target}%')
+                previous = soc, target
+            if soc < target:
                 return
             time.sleep(5)
             current = int(read(usb/'current_now'))

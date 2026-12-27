@@ -182,22 +182,22 @@ The dashboard charge limit controls battery charging. On a tested
 high-speed USB 2.0 standard downstream port (SDP) with a 500 mA input
 limit, the phone can also temporarily run on battery while keeping the
 USB data link. Enable the optional timer on the phone to check after
-boot and every 30 seconds while idle.
+boot and every five seconds while idle.
 
 ```sh
 sudo systemctl enable --now pdx-usb-pause.timer
 sudo journalctl -u pdx-usb-pause.service -f
 ```
 
-With the default 80% limit, a new discharge starts above 85%, once
-Battery Care confirms a zero charge current limit. At exactly 85% it
-does not start. An active cycle continues down to 80%. The start threshold
-tracks the dashboard limit plus five percentage points. At limits of 95%
-or 100%, the start threshold cannot be exceeded.
+At or above the dashboard limit, the service pauses USB input once
+Battery Care confirms a zero charge current limit. It restores input
+below the limit. With the default 80% setting this means pausing at 80%
+and restoring at 79%. Restoring USB input lets the external source power
+the system. Battery charging has its own five-point resume margin and
+a renewable 30-minute hold. The service reads the current setting every five
+seconds during a pause, including when you change it in Settings.
 
-During discharge the service checks every five seconds. Raising the
-dashboard limit can end a cycle earlier. Lowering it takes effect next
-cycle. Loss of the verified pause, a changed USB configuration or three
+Loss of the verified pause, a changed USB configuration or three
 consecutive nonzero input current readings ends the cycle. Each run is
 limited to four hours. The timer checks again after a cycle ends.
 To disable monitoring and restore input immediately, run both commands.

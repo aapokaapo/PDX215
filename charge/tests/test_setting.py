@@ -19,6 +19,11 @@ class Limit(unittest.TestCase):
 #include "fedora/charge.h"
 int main(void) {
     struct charge_policy cfg = fedora_charge_policy();
+    unsigned long long hold = 0;
+    if (charge_pause(&cfg, 0, &hold, cfg.stop) != 1 ||
+        charge_pause(&cfg, 1, &hold, cfg.stop - 1) != 1 ||
+        charge_pause(&cfg, 2, &hold, cfg.resume) != 0 || hold)
+        return 1;
     printf("%u %u", cfg.stop, cfg.resume);
 }
 '''
