@@ -20,10 +20,23 @@ class Limit(unittest.TestCase):
 int main(void) {
     struct charge_policy cfg = fedora_charge_policy();
     unsigned long long hold = 0;
-    if (charge_pause(&cfg, 0, &hold, cfg.stop) != 1 ||
-        charge_pause(&cfg, 1, &hold, cfg.stop - 1) != 1 ||
-        charge_pause(&cfg, 2, &hold, cfg.resume) != 0 || hold)
+    if (fedora_charge_pause(&cfg, &hold, cfg.stop - 1) != 0 || hold)
         return 1;
+    if (fedora_charge_pause(&cfg, &hold, cfg.stop) != 1)
+        return 2;
+    // Simulate two hours of 5 s samples and a monitor restart with 1 s left.
+    for (unsigned i = 0; i < 1440; i++) {
+        hold = i == 720 ? 1 : hold - 5;
+        if (fedora_charge_pause(&cfg, &hold, cfg.stop - 1) != 1 ||
+            hold != cfg.hold_seconds)
+            return 3;
+    }
+    if (fedora_charge_pause(&cfg, &hold, cfg.resume + 1) != 1 ||
+        fedora_charge_pause(&cfg, &hold, cfg.resume) != 0 || hold)
+        return 4;
+    for (unsigned soc = cfg.resume + 1; soc < cfg.stop; ++soc)
+        if (fedora_charge_pause(&cfg, &hold, soc) != 0 || hold)
+            return 5;
     printf("%u %u", cfg.stop, cfg.resume);
 }
 '''

@@ -78,10 +78,10 @@ static void refresh_charge_pause(void)
     struct charge_policy cfg = fedora_charge_policy();
     if (previous && cfg.stop > previous) remaining = 0;
     previous = cfg.stop;
+    if (fedora_charge_pause(&cfg, &remaining, soc) < 0) return;
 #else
-    struct charge_policy cfg = default_charge_policy;
+    if (charge_pause(&default_charge_policy, 0, &remaining, soc) < 0) return;
 #endif
-    if (charge_pause(&cfg,0,&remaining,soc)<0) return;
     snprintf(request,sizeof(request),"%u",(unsigned)remaining);
     int error=!!attr(CHARGE_DEVICE "sony_charge_pause_s",request);
     if (error!=failed)

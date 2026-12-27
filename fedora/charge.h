@@ -25,3 +25,15 @@ static struct charge_policy fedora_charge_policy(void)
     cfg.resume = limit - 5;
     return cfg;
 }
+
+// A running Fedora monitor renews an active hold until the resume threshold.
+// Without fresh samples the kernel lease still expires. Never start a new
+// hold inside the margin while charging up towards the selected limit.
+static inline int fedora_charge_pause(const struct charge_policy *cfg,
+                                      unsigned long long *remaining, int soc)
+{
+    int paused = charge_pause(cfg, 0, remaining, soc);
+    if (paused > 0)
+        *remaining = cfg->hold_seconds;
+    return paused;
+}
