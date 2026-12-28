@@ -70,6 +70,15 @@ with tempfile.TemporaryDirectory() as tmp:
     assert ui['page']==3 and ui['led_status']()=='ok'
     assert ui['alert_file'].read_text().strip()=='s=122' and len(ui['logs'])==100
     event(123,2)
+    assert not ui['acknowledge_visible_log'](False) and ui['alert_errors']==1
+    event(124,4)
+    assert ui['acknowledge_visible_log'](True) and ui['led_status']()=='ok'
+    assert ui['alert_file'].read_text().strip()=='s=124'
+    assert not ui['acknowledge_visible_log'](True)
+    assert ui['current_log']()[0][0]==124
+    ui['navigate'](0)
+    event(125,2)
+    assert not ui['acknowledge_visible_log'](True) and ui['alert_errors']==1
     ui['navigate'](3)
     assert not ui['alert_errors']
 print('Alert priority, cursor, LED frames, battery lock, stale status and badge OK')

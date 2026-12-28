@@ -737,6 +737,14 @@ def watch_alerts():
         time.sleep(5)
 
 
+def acknowledge_visible_log(visible):
+    # A swipe preview or a sleeping display must not mark notifications read.
+    if visible and page==3 and (alert_errors or alert_warnings):
+        acknowledge_alerts()
+        return True
+    return False
+
+
 def led_status():
     if alert_errors:
         return 'error'
@@ -3765,6 +3773,16 @@ def display(fd,screen):
         if finish_link():
             due = 0
         now = time.monotonic()
+        if now>=visibility_due:
+            if dpms is None or not dpms.exists():
+                dpms = next(Path('/sys/class/drm').glob('card*-DSI-1/dpms'),None)
+            visible = dpms is not None and read(dpms)=='On' and read('/sys/class/tty/tty0/active')=='tty1'
+            visibility_due = now+.1
+        if acknowledge_visible_log(visible):
+            if not offset and drag.start is None:
+                get_log()
+            dirty = True
+            drag.neighbours.clear()
         status = led_status(),recording
         if status!=last_status or now>=indicator_due:
             publish_indicator(now,status)
@@ -3773,11 +3791,6 @@ def display(fd,screen):
             previous_errors = alert_errors
             drag.neighbours.clear()
             dirty = True
-        if now>=visibility_due:
-            if dpms is None or not dpms.exists():
-                dpms = next(Path('/sys/class/drm').glob('card*-DSI-1/dpms'),None)
-            visible = dpms is not None and read(dpms)=='On' and read('/sys/class/tty/tty0/active')=='tty1'
-            visibility_due = now+.1
         if modal and modal[0] in ('sim','wifi','sharing','wifi-confirm','wifi-error'):
             if not visible or time.monotonic() >= share_until:
                 clear_pin()
