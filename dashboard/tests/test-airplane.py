@@ -44,7 +44,8 @@ with tempfile.TemporaryDirectory() as temp:
     for angle in (0,90,180,270):
         g['orient'](angle)
         g['render']()
-        x,y,w,height = g['airplane_button']()
+        g['offset'] = min(g['settings_limit'](),g['settings_cards']()['airplane'][1]-g['top'])
+        x,y,w,height = g['settings_cards'](g['offset'])['airplane']
         with patch('subprocess.Popen') as start:
             g['settings_tap'](x+w/2,y+height/2)
             assert start.call_args.args[0][-1]=='off'

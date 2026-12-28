@@ -19,7 +19,9 @@ with tempfile.TemporaryDirectory() as d:
             g['load_settings']()
             g['language']=code
             g['orient'](angle)
-            x,y,w,h=g['limit_button']()
+            scroll = g['settings_cards']()['limit'][1]-g['top']
+            g['offset'] = min(scroll,g['settings_limit']())
+            x,y,w,h=g['settings_cards'](g['offset'])['limit']
             mid = g['W']/2
             assert x+w<=g['W'] and y+h<=g['bottom']
             tap(x+w/2,y+h/2)
@@ -42,6 +44,7 @@ with tempfile.TemporaryDirectory() as d:
             g['load_settings']()
             assert g['charge_limit']==85 and path.read_text()=='85\n'
             g['orient'](angle)
+            g['offset'] = min(scroll,g['settings_limit']())
             tap(x+10,y+10)
             for i in range(10):
                 tap(mid-163,200)

@@ -27,8 +27,8 @@ with tempfile.TemporaryDirectory() as folder:
     for angle in (0,90,180,270):
         for code,name in g['languages'].items():
             g['orient'](angle)
-            x,y,w,h = g['language_button']()
-            assert x+w==(528 if g['portrait'] else 1240)
+            x,y,w,h = g['settings_cards']()['language']
+            assert x+w==(528 if g['portrait'] else 1244)
             g['settings_tap'](x+w, y+h/2)
             assert not g['language_menu']
             g['settings_tap'](x+1,y+h/2)
@@ -42,9 +42,10 @@ with tempfile.TemporaryDirectory() as folder:
             assert g['language']==code and not g['language_menu']
             assert state.read_text().strip()==code
             g['render']()
-            x,y,w,h = g['info_button']()
-            assert 0<=x<x+w<=g['W'] and 150<=y<y+h<=g['bottom']
-            for _,a,b,c,d in g['settings_controls']():
+            g['offset'] = g['settings_limit']()
+            x,y,w,h = g['settings_cards'](g['offset'])['info']
+            assert 0<=x<x+w<=g['W'] and g['top']<=y<y+h<=g['bottom']
+            for _,a,b,c,d in g['settings_controls'](g['settings_cards'](g['offset'])):
                 assert b+d<=y or y+h<=b or a+c<=x or x+w<=a
             g['settings_tap'](x+w/2,y+h/2)
             assert g['info_menu'] and g['tr']('Järjestelmätiedot')

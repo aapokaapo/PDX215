@@ -1619,6 +1619,8 @@ def layout(scroll):
 
 
 def scroll_limit(page,items):
+    if page==5:
+        return settings_limit()
     return max(0,sum(row_height(page,item) for item in items)-(bottom-top))
 
 
@@ -2271,7 +2273,7 @@ def draw_page(page,scroll,surface):
             box(x+254,433,121,47,'294959',13)
             label(x+270,464,'Wi-Fi QR',20,mint,True)
     elif page==5:
-        draw_settings()
+        draw_settings(offset if scroll is None else scroll)
     else:
         draw_list(page,offset if scroll is None else scroll)
     if page==0 and not portrait:
@@ -2311,27 +2313,40 @@ def software_info():
 software = software_info()
 
 
-def info_button():
-    return (40,914,466,88) if portrait else (36,453,1204,52)
+def settings_cards(scroll=0):
+    # Keep one stack and the same reading order in every orientation.
+    x = 20 if portrait else 36
+    gap = 20 if portrait else 16
+    row = 96 if portrait else 82
+    y = top-scroll
+    cards = {}
+    for key,height in (('language',row),('rotation',272 if portrait else 158),
+                       ('dim',row),('limit',row),('airplane',row),
+                       ('sensors',384 if portrait else 332),('info',144)):
+        cards[key] = x,y,W-2*x,height
+        y += height+gap
+    return cards
 
 
-def draw_info_button():
-    x,y,w,h = info_button()
-    box(x,y,w,h,'284257',14)
+def settings_limit():
+    return max(0,max(y+h for x,y,w,h in settings_cards().values())-bottom)
+
+
+def settings_detail():
+    return info_menu or dim_menu or language_menu or limit_pending is not None
+
+
+def draw_info_button(rect):
+    x,y,w,h = rect
+    box(x,y,w,h)
     kernel = 'Linux '+software['kernel'].split('-next-')[0].split('-pdx')[0]
     build = software['build'].split()
     if build and build[0].startswith('#'):
         kernel += '  '+build[0]
-    if portrait:
-        label(x+18,y+34,software['short']+'   ·   '+kernel,20,white,True,w-65,raw=True)
-        label(x+18,y+66,'Dashboard   '+software['revision'],19,mint,True,w-65,raw=True)
-    else:
-        label(x+22,y+34,software['short'],21,white,True,230,raw=True)
-        for pos in (260,721):
-            box(x+pos,y+11,1,h-22,'456071',0)
-        label(x+290,y+34,kernel,21,white,True,401,raw=True)
-        label(x+751,y+34,'Dashboard   '+software['revision'],20,mint,True,383,raw=True)
-    label(x+w-36,y+h/2+9,'›',28,mint,True)
+    label(x+24,y+42,'Järjestelmätiedot',23,white,True,w-88)
+    label(x+24,y+82,software['short']+'   ·   '+kernel,19,muted,False,w-80,raw=True)
+    label(x+24,y+h-26,'Dashboard   '+software['revision'],18,mint,True,w-80,raw=True)
+    label(x+w-38,y+h/2+9,'›',28,mint,True)
 
 
 def draw_info():
@@ -2368,23 +2383,17 @@ def draw_info():
             label(302,y+80,detail,19,muted,False,914,raw=True)
 
 
-def settings_controls():
-    # Share geometry between the touch targets and their drawn controls.
-    x,y,width = (40,278,468) if portrait else (56,238,466)
-    step = (width+8)/4
+def settings_controls(cards):
+    x,y,w,h = cards['rotation']
+    left = 24 if portrait else w//3
+    upper = 106 if portrait else 16
+    step = (w-left-24+12)/4
     for i in range(4):
-        yield i*90,x+i*step,y,step-8,122 if portrait else 108
-    x,y,width,h = (40,533,468,92) if portrait else (588,209,632,77)
+        yield i*90,x+left+i*step,y+upper,step-12,h-upper-(24 if portrait else 16)
+    x,y,w,h = cards['sensors']
+    step = (h-74)/len(group_titles)
     for i,key in enumerate(group_titles):
-        yield key,x,y+i*h,width,h
-
-
-def language_button():
-    return (276,88,252,59) if portrait else (968,88,272,59)
-
-
-def limit_button():
-    return (40,1104,466,62) if portrait else (568,88,384,59)
+        yield key,x+24,y+62+i*step,w-48,step
 
 
 def limit_tap(px,py):
@@ -2435,10 +2444,6 @@ def draw_limit():
     centered(W/2+95,478,'Vahvista rajan nosto' if limit_confirm else 'Tallenna',21,panel,275)
 
 
-def airplane_button():
-    return (40,822,466,70) if portrait else (248,88,294,59)
-
-
 def plane_icon(x,y):
     color(mint)
     c.move_to(x,y-18)
@@ -2470,22 +2475,6 @@ def settings_tap(px,py):
                     language_menu = False
                 break
         return
-    x,y,w,h = airplane_button()
-    if not dim_menu and x<=px<x+w and y<=py<y+h:
-        toggle_airplane()
-        return
-    x,y,w,h = info_button()
-    if not dim_menu and x<=px<x+w and y<=py<y+h:
-        info_menu = True
-        return
-    x,y,w,h = limit_button()
-    if not dim_menu and x<=px<x+w and y<=py<y+h:
-        limit_pending,limit_confirm = charge_limit,False
-        return
-    x,y,w,h = language_button()
-    if not dim_menu and x<=px<x+w and y<=py<y+h:
-        language_menu = True
-        return
     if dim_menu:
         if 88<=py<147 and 20<=px<141:
             dim_menu = False
@@ -2502,11 +2491,30 @@ def settings_tap(px,py):
                     set_idle(tuple(changed))
                     return
         return
-    x,y = (40,1022) if portrait else (56,365)
-    if x<=px<x+466 and y<=py<y+72:
+    if not top<=py<bottom:
+        return
+    cards = settings_cards(offset)
+    x,y,w,h = cards['airplane']
+    if x<=px<x+w and y<=py<y+h:
+        toggle_airplane()
+        return
+    x,y,w,h = cards['info']
+    if x<=px<x+w and y<=py<y+h:
+        info_menu = True
+        return
+    x,y,w,h = cards['limit']
+    if x<=px<x+w and y<=py<y+h:
+        limit_pending,limit_confirm = charge_limit,False
+        return
+    x,y,w,h = cards['language']
+    if x<=px<x+w and y<=py<y+h:
+        language_menu = True
+        return
+    x,y,w,h = cards['dim']
+    if x<=px<x+w and y<=py<y+h:
         dim_menu = True
         return
-    for key,x,y,w,h in settings_controls():
+    for key,x,y,w,h in settings_controls(cards):
         if x<=px<x+w and y<=py<y+h:
             if key in group_titles:
                 toggle_group(key)
@@ -2616,7 +2624,7 @@ def draw_idle():
     draw_brightness()
 
 
-def draw_settings():
+def draw_settings(scroll):
     if info_menu:
         draw_info()
         return
@@ -2629,64 +2637,77 @@ def draw_settings():
     if dim_menu:
         draw_idle()
         return
-    label(22 if portrait else 38,130,'Asetukset',30,white,True,244 if portrait else 200)
-    x,y,w,h = airplane_button()
-    on = airplane_on()
-    mid = y+h/2
-    box(x,y,w,h,'284257',14)
-    plane_icon(x+30,mid)
-    label(x+58,mid+8,'Lentokonetila',21,white,True,w-154)
-    if airplane_proc:
-        centered(x+w-48,mid+7,'…',25,mint)
-    else:
-        box(x+w-84,mid-20,72,40,mint if on else '45596b',20)
-        box(x+w-(48 if on else 80),mid-16,32,32,'0b141f' if on else white,16)
-    x,y,w,h = language_button()
-    box(x,y,w,h,'284257',14)
-    label(x+18,y+39,'Kieli',21,white,True,w-112)
-    centered(x+w-74,y+39,language.upper(),20,mint)
-    label(x+w-35,y+40,'›',28,mint,True)
-    x,y,w = (20,165,508) if portrait else (36,152,506)
-    box(x,y,w,278 if portrait else 293)
-    label(x+20,y+(44 if portrait else 35),'Näytön suunta',25,white,True)
-    label(x+20,y+(78 if portrait else 67),'Kierto myötäpäivään',19,muted)
-    x,y,w = (20,465,508) if portrait else (568,152,672)
-    box(x,y,w,348 if portrait else 293)
-    label(x+20,y+44,'Näkyvät sensoriryhmät',25,white,True)
+    label(22 if portrait else 38,130,'Asetukset',30,white,True,W-76)
+    maximum = settings_limit()
+    scroll = min(maximum,max(0,scroll))
+    cards = settings_cards(scroll)
+    c.save()
+    c.rectangle(0,top,W,bottom-top)
+    c.clip()
+    for key,rect in cards.items():
+        x,y,w,h = rect
+        if y>=bottom or y+h<=top:
+            continue
+        mid = y+h/2
+        if key=='info':
+            draw_info_button(rect)
+        elif key=='rotation':
+            box(*rect)
+            title_y = y+44 if portrait else mid-8
+            title_width = w-48 if portrait else w//3-48
+            label(x+24,title_y,'Näytön suunta',25,white,True,title_width)
+            label(x+24,title_y+33,'Kierto myötäpäivään',19,muted,False,title_width)
+        elif key=='sensors':
+            box(*rect)
+            label(x+24,y+44,'Näkyvät sensoriryhmät',25,white,True,w-48)
+        elif key=='airplane':
+            box(*rect)
+            plane_icon(x+40,mid)
+            label(x+76,mid+8,'Lentokonetila',22,white,True,w-190)
+            if airplane_proc:
+                centered(x+w-60,mid+7,'…',25,mint)
+            else:
+                draw_switch(x+w-96,mid,airplane_on())
+        else:
+            title,value = {'language':('Kieli',languages[language]),
+                           'dim':('Himmennys ja sammutus',None),
+                           'limit':('Latausraja',str(charge_limit)+' %')}[key]
+            box(*rect,'223747')
+            label(x+24,mid+8,title,22,white,True,w-254 if value else w-82)
+            if value:
+                centered(x+w-143,mid+7,value,20,mint,166)
+            label(x+w-38,mid+9,'›',28,mint,True)
     details = {'power':'Akun teho, USB ja Qi',
                'temperature':'Laitteen lämpötila-anturit',
                'motion':'Liike, kompassi, läheisyys ja valo'}
-    for key,x,y,w,h in settings_controls():
+    for key,x,y,w,h in settings_controls(cards):
+        if y>=bottom or y+h<=top:
+            continue
         if key in group_titles:
-            on = key in visible_groups
             mid = y+h/2
             if key!='power':
                 box(x,y,w,1,'304353',0)
-            label(x,mid-6,group_titles[key],23,white,True)
-            label(x,mid+23,details[key],18,muted)
-            box(x+w-72,mid-20,72,40,mint if on else '45596b',20)
-            box(x+w-(36 if on else 68),mid-16,32,32,'0b141f' if on else white,16)
+            label(x,mid-6,group_titles[key],22,white,True,w-92)
+            label(x,mid+23,details[key],18,muted,False,w-92)
+            draw_switch(x+w-72,mid,key in visible_groups)
         else:
             ink = mint if key==angle else muted
             box(x,y,w,h,'254841' if key==angle else '223747')
             c.save()
-            c.translate(x+w/2,y+44)
+            c.translate(x+w/2,y+h/2-18)
             c.rotate(math.radians(key))
             box(-15,-26,30,52,ink,6)
             box(-12,-23,24,46,panel,4)
             box(-6,16,12,3,ink)
             c.restore()
             centered(x+w/2,y+h-19,str(key)+'°',22,ink)
-    x,y = (40,1022) if portrait else (56,365)
-    box(x,y,466,72,'284257',15)
-    label(x+20,y+44,'Himmennys ja sammutus',22,white,True,383)
-    label(x+425,y+46,'›',30,mint,True)
-    x,y,w,h = limit_button()
-    box(x,y,w,h,'284257',14)
-    label(x+18,y+39,'Latausraja',21,white,True,w-154)
-    centered(x+w-87,y+39,str(charge_limit)+' %',20,mint)
-    label(x+w-35,y+40,'›',28,mint,True)
-    draw_info_button()
+    c.restore()
+    draw_scrollbar(scroll,maximum)
+
+
+def draw_switch(x,mid,on):
+    box(x,mid-20,72,40,mint if on else '45596b',20)
+    box(x+(36 if on else 4),mid-16,32,32,'0b141f' if on else white,16)
 
 
 def log_button(x,y):
@@ -2834,6 +2855,10 @@ def draw_list(page,scroll):
             label(173,y+38,source,20,blue,True,175)
             label(365,y+38,message,20,'ff7884' if priority<=3 else gold if priority==4 else white,False,848)
     c.restore()
+    draw_scrollbar(scroll,maximum)
+
+
+def draw_scrollbar(scroll,maximum):
     if maximum:
         track = bottom-top
         size = max(25,track**2/(track+maximum))
@@ -3326,6 +3351,8 @@ def gesture(start,end):
         direction = 1 if dx<0 else -1
         navigate((page+direction)%len(tabs),direction)
     elif abs(dy)>36 and page:
+        if page==5 and (settings_detail() or not top<=start[1]<bottom):
+            return
         old=offset
         offset=max(0,min(limit(),offset-round(dy*1.35)))
         if offset!=old:
@@ -3564,6 +3591,9 @@ class Drag:
                 self.cancel()
             return True
         if self.scrolling:
+            if page==5 and (settings_detail() or not top<=self.start[1]<bottom):
+                self.cancel()
+                return False
             elapsed = (stamp-self.time)/1e9
             if elapsed>.09:
                 self.speed = 0

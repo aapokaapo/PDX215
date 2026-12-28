@@ -70,7 +70,7 @@ When ready, enable only the services you want to use. For ZeroTier run `sudo sys
 
 ## Settings
 
-Swipe between pages. Settings defaults to English and provides language, orientation, sensor groups, brightness, dimming and screen timeout controls. Tap the Fedora, Linux and Dashboard row to open **System information**. It shows the OS release, CPU architecture, running kernel release and build, Python version and display language. The dashboard identifier is the first 12 hexadecimal characters of the running script's SHA-256 digest. Compare it with `sha256sum /usr/local/bin/pdx-dashboard` on the phone.
+Swipe between pages. Scroll vertically in **Settings**. Both orientations use a single column in the same order. Returning from a submenu keeps your place. The dashboard defaults to English and provides language, orientation, sensor groups, brightness, dimming and screen timeout controls. Tap the Fedora, Linux and Dashboard row to open **System information**. It shows the OS release, CPU architecture, running kernel release and build, Python version and display language. The dashboard identifier is the first 12 hexadecimal characters of the running script's SHA-256 digest. Compare it with `sha256sum /usr/local/bin/pdx-dashboard` on the phone.
 
 ![System information with sample Fedora, Linux and dashboard details](../docs/images/system.png)
 

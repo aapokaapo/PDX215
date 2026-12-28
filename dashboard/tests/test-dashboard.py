@@ -390,7 +390,8 @@ with TemporaryDirectory() as tmp:
         g['load_settings']()
         assert g['angle']==degrees
     def choose(key):
-        for k,x,y,w,h in g['settings_controls']():
+        g['offset'] = min(g['settings_limit'](),g['settings_cards']()['sensors'][1]-g['top']) if key in g['group_titles'] else 0
+        for k,x,y,w,h in g['settings_controls'](g['settings_cards'](g['offset'])):
             if k==key:
                 tap(x+w/2,y+h/2)
                 return
@@ -409,7 +410,8 @@ with TemporaryDirectory() as tmp:
             tx,ty = g['touch_point'](px*1.5,py*1.5,1644,3840)
             assert abs(tx-x)<.001 and abs(ty-y)<.001
         # Both event sources must activate the same settings row.
-        _,x,y,w,h = list(g['settings_controls']())[4]
+        g['offset'] = min(g['settings_limit'](),g['settings_cards']()['sensors'][1]-g['top'])
+        _,x,y,w,h = list(g['settings_controls'](g['settings_cards'](g['offset'])))[4]
         px,py = (round(n*1.5) for n in ctx.user_to_device(x+w/2,y+h/2))
         drag = g['Drag']()
         drag.feed(0,1,px,py)
@@ -589,7 +591,8 @@ with TemporaryDirectory() as tmp:
         raise AssertionError((index,value))
     for angle in (0,90,180,270):
         g['orient'](angle)
-        tap(255,1054 if g['portrait'] else 434)
+        x,y,w,h = g['settings_cards']()['dim']
+        tap(x+w/2,y+h/2)
         assert g['dim_menu']
         g['render']()
         choose_idle(0,600)
@@ -886,3 +889,53 @@ for name, direct, accepted in (("Samsung AC3792", True, True), ("s6sy761", True,
          patch.object(g["evdev"], "InputDevice", return_value=device):
         assert g["touchscreen"]() is (device if accepted else None)
         assert device.close.called == (not accepted)
+
+# The settings list scrolls within the page chrome. Its submenus stay fixed.
+with patch.dict(g,page=5,modal=None,dim_menu=False,info_menu=False,
+                language_menu=False,limit_pending=None):
+    for rotation in (0,90,180,270):
+        g['orient'](rotation)
+        maximum = g['limit']()
+        top,bottom = g['top'],g['bottom']
+        assert maximum>0
+        cards = g['settings_cards']()
+        assert len({(x,w) for x,y,w,h in cards.values()})==1
+        assert list(cards)==['language','rotation','dim','limit','airplane','sensors','info']
+        for key,(x,y,w,h) in cards.items():
+            assert 0<=x<x+w<=g['W'] and top<=y<y+h<=bottom+maximum
+            for other,(a,b,c,d) in cards.items():
+                assert key==other or x+w<=a or a+c<=x or y+h<=b or b+d<=y
+        drag = g['Drag']()
+        def pull(y,amount):
+            for i,dy in enumerate((0,amount//2,amount)):
+                drag.contact(20_000_000*i,i+1,(130,y-dy))
+        pull(top-8,90)
+        assert not g['offset'] and not drag.coast(.016)
+        pull(bottom-20,90)
+        assert g['offset']==90 and drag.coast(.016) and g['offset']>90
+        assert not g['settings_detail']() and not g['modal']
+        for _ in range(4):
+            pull(bottom-16,bottom-top-24)
+        assert g['offset']==maximum
+        assert not drag.coast(.016)
+        x,y,w,h = g['settings_cards'](maximum)['info']
+        assert y+h==bottom
+        g['settings_tap'](x+20,bottom)
+        assert not g['info_menu']
+        g['settings_tap'](x+20,bottom-10)
+        assert g['info_menu']
+        pull(bottom-20,-60)
+        assert g['offset']==maximum
+        g['settings_tap'](60,120)
+        assert not g['info_menu'] and g['offset']==maximum
+        for code in g['languages']:
+            g['language']=code
+            for scroll in (0,maximum//2,maximum):
+                g['render'](scroll)
+        for _ in range(4):
+            pull(top+10,-(bottom-top-24))
+        assert g['offset']==0 and not g['settings_detail']()
+        g['gesture']((320,250),(130,250))
+        assert g['page']!=5
+        g['navigate'](5)
+print('Settings geometry, clipped taps, inertia, last row and submenu return OK')
