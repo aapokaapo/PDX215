@@ -111,6 +111,14 @@ status for 45 seconds. To disable automatic indications, run
 
 The dashboard and hardware key service both read `/etc/pdx-idle.conf` through systemd. The defaults are 300 seconds before blanking and 30 seconds of dimming. Set either value to zero to disable that behavior. A nonzero blanking timeout must be at least ten seconds. Dimming starts no earlier than halfway through the timeout. A saved dashboard preference overrides these defaults.
 
+## Active connections
+
+Overview and Network show only active connections. When a link drops, its
+icon, addresses and traffic rates disappear. They return automatically when
+the link comes back. Open **Network → Connect** to reconnect a disconnected
+adapter managed by NetworkManager. This button appears only when there is
+an adapter available to reconnect.
+
 ## Low battery shutdown
 
 Fedora requests a normal power-off when the battery stays at 3% or less

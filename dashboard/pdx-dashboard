@@ -191,7 +191,10 @@ def collect_metrics():
 def sample(metrics=None):
     global worker,last_poll,net,cores,freq,dsp,mem,disk,battery,temp,battery_mode
     global activity,previous_activity
+    old_links = {name for name,values in net.items() if values[0]}
     cpu,mem,disk,net,cores,freq,dsp,charge,counters = metrics or collect_metrics()
+    if old_links!={name for name,values in net.items() if values[0]}:
+        last_poll = -10
     activity = activity_delta(previous_activity,counters)
     previous_activity = counters
     for hist,value in zip(history,(cpu,mem.percent,disk.percent)):
@@ -204,8 +207,8 @@ def sample(metrics=None):
     battery_mode = mode
     now = time.monotonic()
     if now-last_poll >= (5 if page in (0,1,2,3) or modal else 15):
-        last_poll = now
         if not worker or not worker.is_alive():
+            last_poll = now
             worker = threading.Thread(target=refresh,daemon=True)
             worker.start()
 
@@ -994,10 +997,13 @@ def change_link(name,op):
 
 
 def finish_link():
-    global pending,last_poll
+    global pending,last_poll,connect_menu,offset
     if not pending or pending[2].poll() is None:
         return False
     name,op,proc = pending
+    if op=='connect' and not proc.returncode and connect_menu:
+        connect_menu = False
+        offset = 0
     pending = None
     last_poll = -10
     result = ('Yhdistetty' if op=='connect' else 'Katkaistu') if not proc.returncode else 'Toiminto epäonnistui'
@@ -1487,20 +1493,50 @@ def temperature_card(y):
         label(x+183,baseline,'–' if value is None else decimal(value,1)+' °C',20,white,True,103)
 
 
+connect_menu = False
+
+
 def connections():
-    # qrtr0 is a control port. Prefer its IP interface over the raw IPA counters.
-    result = net.copy()
-    modems = [n for n,(kind,_) in devices.items() if kind in mobile_kinds]
-    if modems == ['qrtr0']:
-        mux = [n for n in net if n.startswith('qmapmux')]
-        iface = mobile_interfaces.get('qrtr0')
-        if iface not in net or iface in ('qrtr0','rmnet_ipa0'):
+    # Keep one snapshot of each source while the radio worker updates its data.
+    current, states = net, devices
+    result = {}
+    modem = states.get('qrtr0',('',''))[0] in mobile_kinds
+    iface = mobile_interfaces.get('qrtr0')
+    for name,values in current.items():
+        kind,state = states.get(name,('',''))
+        if not values[0] or name in ('lo','qrtr0') or kind in ('loopback','wifi-p2p'):
+            continue
+        if modem and (name in ('rmnet_ipa0',iface) or
+                      name.startswith('qmapmux')):
+            continue
+        if state in ('','unmanaged') or state.split(' ',1)[0]=='connected':
+            result[name] = values
+    # The modem control port is only useful with a live data interface.
+    if modem and states['qrtr0'][1].split(' ',1)[0]=='connected':
+        mux = [n for n in current if n.startswith('qmapmux')]
+        if not iface or iface in ('qrtr0','rmnet_ipa0'):
             iface = mux[0] if len(mux)==1 else 'rmnet_ipa0'
-        values = result.pop(iface,(False,[],0,0))
-        result.pop('rmnet_ipa0',None)
-        active = devices['qrtr0'][1].split(' ')[0]=='connected'
-        result['qrtr0'] = (True,*values[1:]) if active else (False,[],0,0)
+        if iface in current and current[iface][0]:
+            result['qrtr0'] = current[iface]
     return result
+
+
+def active_ssid():
+    return next((wireless.get(n,('',None))[0] for n in connections()
+                 if devices.get(n,('',))[0]=='wifi' and n in wireless),None)
+
+
+def connectable():
+    return [n for n,(_,state) in devices.items() if state=='disconnected' and action(n)=='connect']
+
+
+def connect_button():
+    return (195,87,150,60) if portrait else (788,93,202,54)
+
+
+def connect_hit(x,y):
+    left,top,width,height = connect_button()
+    return left<=x<left+width and top<=y<top+height and (connect_menu or bool(connectable()))
 
 
 def rate(mbps):
@@ -1579,6 +1615,8 @@ def view_rows(view):
             return [(name,) for group in groups for name in group]
         return groups
     if view==1:
+        if connect_menu:
+            return [(name,False,[],0,0) for name in connectable()]
         return [(name,*values) for name,values in connections().items()]
     if view!=2:
         return []
@@ -1807,19 +1845,13 @@ def network_icon(dev,kind):
     return 'link'
 
 
-def overview_links():
+def overview_links(visible=None):
     links = []
-    visible = connections()
-    for dev in set(visible) | set(devices) | set(wireless):
-        if dev in net and dev not in visible:
-            continue
-        kind,state = devices.get(dev, ('',''))
-        if dev == 'lo' or kind in ('loopback','wifi-p2p'):
-            continue
-        mark = network_icon(dev,kind)
-        active = (visible.get(dev,(False,))[0] if state in ('','unmanaged')
-                  else state.split(' ')[0]=='connected')
-        links.append((mark,dev,active,wireless.get(dev,('',None))[1]))
+    if visible is None:
+        visible = connections()
+    for dev in visible:
+        mark = network_icon(dev,devices.get(dev,('',))[0])
+        links.append((mark,dev,True,wireless.get(dev,('',None))[1]))
     order = ('ethernet','net','cell','usb','mesh','vpn','bridge','link')
     return sorted(links,key=lambda row:(order.index(row[0]),row[1]))
 
@@ -1868,8 +1900,8 @@ def physical_rates():
     # Tunnel packets already count toward the underlying physical link.
     visible = connections()
     rx = tx = 0
-    for mark,dev,_,_ in overview_links():
-        if dev in visible and mark in ('net','cell','ethernet','usb'):
+    for mark,dev,_,_ in overview_links(visible):
+        if mark in ('net','cell','ethernet','usb'):
             rx += visible[dev][2]
             tx += visible[dev][3]
     return rx,tx
@@ -1877,7 +1909,7 @@ def physical_rates():
 
 def overview_rates():
     visible = connections()
-    links = [(mark,dev) for mark,dev,_,_ in overview_links() if dev in visible]
+    links = [(mark,dev) for mark,dev,_,_ in overview_links(visible)]
     if not links:
         return
     width = 1208/min(len(links),5)
@@ -2059,8 +2091,8 @@ def portrait_overview(mem,disk,freq,dsp):
     box(20,586,508,401)
     label(41,630,'Verkko',24,white,True)
     draw_links(143,620,325)
-    ssid = next((v[0] for d,v in wireless.items() if devices.get(d,('',))[0]=='wifi'),None)
-    label(42,679,ssid or 'Wi-Fi ei yhdistetty',21,white,True,300,raw=bool(ssid))
+    ssid = active_ssid()
+    label(42,679,ssid or '  ·  '.join(connections()) or 'Ei yhteyttä',21,white,True,300,raw=bool(ssid))
     box(354,645,154,54,'294959',14)
     centered(431,680,'Wi-Fi QR',20,mint)
     rx,tx = physical_rates()
@@ -2068,7 +2100,7 @@ def portrait_overview(mem,disk,freq,dsp):
     label(280,727,'↑ '+rate(tx),23,blue,True,228)
     box(42,748,464,1,'304153',0)
     visible = connections()
-    links = [(mark,dev) for mark,dev,_,_ in overview_links() if dev in visible]
+    links = [(mark,dev) for mark,dev,_,_ in overview_links(visible)]
     for i,(mark,dev) in enumerate(links[:5]):
         yy = 786+43*i
         _,_,rx,tx = visible[dev]
@@ -2110,9 +2142,9 @@ def portrait_row(page,y,h,row):
         ink = mint if connected else muted
         icon(network_icon(name,kind),39,y+18,31,ink)
         label(82,y+43,'Mobiilidata' if kind in mobile_kinds else name,23,white,True,246)
-        ssid,strength = wireless.get(name,('',None))
+        ssid,strength = wireless.get(name,('',None)) if connected else ('',None)
         label(41,y+80,'Yhdistetty' if connected else 'Ei yhteyttä',19,ink,False,124)
-        if name in wireless:
+        if connected and name in wireless:
             signal_bars(170,y+80,strength)
         if op and not pending:
             box(351,y+18,157,63,'284257',15)
@@ -2273,8 +2305,8 @@ def draw_page(page,scroll,surface):
             label(x+25,418,'Verkko',20,muted)
             draw_links(x)
             rx,tx = physical_rates()
-            status = (next((v[0] for d,v in wireless.items() if devices.get(d,('',))[0]=='wifi'),None)
-                      or '  ·  '.join(n for n,v in net.items() if v[0]) or 'Ei yhteyttä')
+            status = (active_ssid()
+                      or '  ·  '.join(connections()) or 'Ei yhteyttä')
             label(x+22,447,status,20,white,True,220,raw=status!='Ei yhteyttä')
             label(x+22,477,'↓ '+rate(rx),16,mint,True,111)
             label(x+137,477,'↑ '+rate(tx),16,blue,True,111)
@@ -2776,7 +2808,14 @@ def draw_list(page,scroll):
         box(W-154,88,134,59,'284257' if scroll else '193932',14)
         centered(W-87,126,'Uusimmat' if scroll else '●  Seuranta',18,blue if scroll else mint)
     else:
-        label(22 if portrait else 38,130,title,30,white,True)
+        if page==1 and (connect_menu or bool(connectable())):
+            x,y,w,h = connect_button()
+            label(22 if portrait else 38,130,'Yhdistä' if connect_menu else 'Yhteydet',
+                  26 if portrait else 30,white,True,x-32)
+            box(x,y,w,h,'284257',14)
+            centered(x+w/2,y+h/2+8,'‹  Takaisin' if connect_menu else 'Yhdistä',20,mint,w-12)
+        else:
+            label(22 if portrait else 38,130,title,30,white,True,320 if page==1 else 0)
     if portrait:
         if page==1 and sim_available:
             box(355,87,173,60,'2a4052',15)
@@ -2842,8 +2881,8 @@ def draw_list(page,scroll):
             icon(network_icon(name,kind),57,y+14,30,mint if connected else muted)
             label(98,y+40,'Mobiilidata' if kind in mobile_kinds else name,25,white,True,167)
             label(60,y+76,'Yhdistetty' if connected else 'Ei yhteyttä',20,mint if connected else muted)
-            if name in wireless:
-                ssid,strength = wireless[name]
+            if connected and name in wireless:
+                ssid,strength = wireless.get(name,('',None))
                 label(60,y+110,ssid,19,muted,False,200,raw=True)
                 signal_bars(211,y+76,strength)
             for i,ip in enumerate(ips or ['–']):
@@ -3294,9 +3333,13 @@ def popup():
 
 
 def navigate(target,direction=None):
+    global connect_menu,offset
     global limit_pending
     limit_pending = None
-    global page,offset,transition,dim_menu,last_poll,language_menu,info_menu
+    global page,transition,dim_menu,last_poll,language_menu,info_menu
+    if connect_menu:
+        connect_menu = False
+        offset = 0
     info_menu = False
     language_menu = False
     dim_menu = False
@@ -3308,13 +3351,14 @@ def navigate(target,direction=None):
         get_log()
     if target==page:
         return
-    if target==3:
+    if target in (0,1,3):
         last_poll = -10
     transition = ('slide',direction or (1 if target>page else -1))
     page,offset = target,0
 
 
 def gesture(start,end):
+    global connect_menu
     global offset,transition,modal
     x,y = end
     dx,dy = x-start[0],y-start[1]
@@ -3403,6 +3447,9 @@ def gesture(start,end):
                         share('show')
                     else:
                         navigate(1)
+        elif page==1 and connect_hit(x,y):
+            connect_menu = not connect_menu
+            offset = 0
         elif page==1 and sim_available and (355<=x<528 and 87<=y<147 if portrait else 1010<=x<1242 and 93<=y<147):
             pin_request()
         elif page==2 and log_target:
@@ -3737,7 +3784,8 @@ def main():
 
 def display(fd,screen):
     os.write(1,b'\033[2J\033[?25l')
-    global transition,modal,last_poll,ssc_until
+    global transition,modal,last_poll,ssc_until,offset,connect_menu
+    last_links = None
     global requested_level,restart_target
     threading.Thread(target=watch_wifi,daemon=True).start()
     threading.Thread(target=watch_alerts,daemon=True).start()
@@ -3836,6 +3884,15 @@ def display(fd,screen):
             except (OSError,psutil.Error):
                 report('Mittareiden lukeminen epäonnistui')
             observe()
+            links = (tuple((name,tuple(v[1])) for name,v in connections().items()),tuple(connectable()))
+            if last_links!=links:
+                last_links = links
+                drag.neighbours.clear()
+                if page==1:
+                    if connect_menu and not links[1]:
+                        connect_menu = False
+                        offset = 0
+                    offset = min(offset,limit())
             if page==3 and not offset and drag.start is None:
                 get_log()
             updated = (battery,battery_mode,temp,time.strftime('%H:%M'),notice_until>now,airplane_on(),airplane_warning())

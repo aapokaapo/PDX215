@@ -98,6 +98,14 @@ tap(900,385)
 assert calls==[('wlan0','disconnect')]
 g['devices']['wlan0']=('wifi','disconnected')
 assert g['action']('wlan0')=='connect'
+assert list(g['connections']())==['usb0']
+assert [x[1] for x in g['overview_links']()]==['usb0']
+x,y,w,h=g['connect_button']()
+tap(x+1,y+1)
+assert g['connect_menu'] and g['rows']()==[('wlan0',False,[],0,0)]
+g['render']()
+tap(x+1,y+1)
+assert not g['connect_menu']
 old=g['render']()
 choose_tab(3)
 assert g['page']==3
@@ -140,7 +148,7 @@ assert g['offset']==100 and drag.coast(.016) and g['offset']>100
 drag.feed(70000000,1,700,1700)
 assert not drag.coast(.016)
 print('Live scroll and inertia OK')
-g.update(page=0,net={'usb0':(True,[],0,0)},devices={
+g.update(page=0,net={name:(True,[],0,0) for name in ('usb0','eth0','wlan0','rmnet_ipa0','tun0')},devices={
     'lo':('loopback','connected'), 'usb0':('ethernet','unmanaged'),
     'eth0':('ethernet','connected'), 'wlan0':('wifi','connected'),
     'rmnet_ipa0':('wwan','unmanaged'), 'tun0':('tun','connected')},
@@ -284,8 +292,8 @@ assert [g['rate'](r) for r in (0,.0001,.004,1.2,1100)]==[
 g['render']()
 g['devices']['qrtr0']=('gsm','disconnected')
 g['net'].pop('qmapmux0.0')
-assert g['rows']()[-1]==('qrtr0',False,[],0,0)
-assert g['overview_links']()[1]==('cell','qrtr0',False,'57')
+assert [r[0] for r in g['rows']()]==['wlp1s0']
+assert [r[1] for r in g['overview_links']()]==['wlp1s0']
 g['page']=0
 g['render']()
 print('Mobile signal, merged interfaces and transfer rates OK')
@@ -939,3 +947,34 @@ with patch.dict(g,page=5,modal=None,dim_menu=False,info_menu=False,
         assert g['page']!=5
         g['navigate'](5)
 print('Settings geometry, clipped taps, inertia, last row and submenu return OK')
+
+
+# Both pages must follow carrier and NM state, even with cached SSID and signal.
+for angle in (0,90,180,270):
+    g['orient'](angle)
+    g.update(page=1,modal=None,connect_menu=False,offset=0,pending=None,
+             net={'usb0':(False,[],1,1),'wlan0':(True,['10.1.1.1'],1,2)},
+             devices={'wlan0':('wifi','connected'),'usb0':('ethernet','unmanaged'),
+                      'eth0':('ethernet','connected'),'p2p':('wifi-p2p','disconnected')},
+             wireless={'wlan0':('Example','87')})
+    assert g['active_ssid']()=='Example' and g['physical_rates']()==(1,2)
+    assert [r[1] for r in g['overview_links']()]==['wlan0']
+    g['devices']['wlan0']=('wifi','disconnected')
+    assert not g['active_ssid']() and not g['overview_links']() and not g['rows']()
+    assert g['physical_rates']()==(0,0)
+    x,y,w,h=g['connect_button']()
+    assert not g['connect_hit'](x+w,y) and g['connect_hit'](x+w-1,y+h-1)
+    g['gesture']((x,y),(x,y))
+    assert g['connect_menu'] and g['rows']()==[('wlan0',False,[],0,0)]
+    g['render']()
+    g['navigate'](0)
+    assert not g['connect_menu'] and not g['overview_links']()
+    g['devices']['wlan0']=('wifi','connected')
+    g['net']['usb0']=(True,[],0,0)
+    assert {r[0] for r in g['view_rows'](1)}=={'wlan0','usb0'}
+    g['net'].pop('wlan0')
+    assert not g['active_ssid']() and [r[1] for r in g['overview_links']()]==['usb0']
+    g['net']['zt0']=(True,['10.2.3.4'],5,5)
+    g['devices']['zt0']=('tun','connected (externally)')
+    assert set(g['connections']())=={'usb0','zt0'}
+print('Active links, stale radio data, reconnect controls and hotplug OK')
