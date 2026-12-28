@@ -47,6 +47,7 @@ test-dashboard:
 	python3 -B dashboard/tests/test-settings.py
 	python3 -B dashboard/tests/test-language.py
 	python3 -B dashboard/tests/test-charge.py
+	python3 -B fedora/tests/test-low-battery.py
 	python3 -B dashboard/tests/test-dashboard.py
 	python3 -B dashboard/tests/test-wifi-cache.py
 	python3 -B dashboard/tests/test-airplane.py

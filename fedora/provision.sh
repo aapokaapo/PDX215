@@ -35,7 +35,7 @@ install -d /usr/local/libexec
 install -Dm644 pdx-routing.conf /etc/NetworkManager/conf.d/20-xperia-routing.conf
 install -d -m700 /etc/NetworkManager/system-connections
 install -Dm644 wifi.sha256 /usr/local/share/pdx-wifi.sha256
-install -m755 pdx-status-led pdx-touch pdx-device pdx-airplane pdx-usb-pause pdx-bluetooth pdx-wifi pdx-wifi-share pdx-install-vpn dashboard-blit.so /usr/local/libexec
+install -m755 pdx-status-led pdx-touch pdx-device pdx-airplane pdx-low-battery pdx-usb-pause pdx-bluetooth pdx-wifi pdx-wifi-share pdx-install-vpn dashboard-blit.so /usr/local/libexec
 install -m755 pdx-keys pdx-led /usr/bin
 install -m755 brightness.sh /usr/bin/pdx-brightness
 install -Dm755 pdx-speaker-calibration /usr/local/libexec/pdx-speaker-calibration
@@ -78,7 +78,7 @@ systemctl --root=/ --global enable pipewire.socket pipewire-pulse.socket wireplu
 systemctl --root=/ mask initial-setup.service
 systemctl --root=/ set-default multi-user.target
 echo "Enabling services"
-systemctl --root=/ enable pdx-airplane.service pdx-speaker-calibration.service pdx-bluetooth.service bluetooth.service NetworkManager.service ModemManager.service pdx-install-vpn.service pdx-wifi.service pdx-network-labels.service cockpit.socket getty@tty1.service pdx-status-led.service pdx-touch.service pdx-keys.service pdx-thermal.service
+systemctl --root=/ enable pdx-airplane.service pdx-speaker-calibration.service pdx-bluetooth.service bluetooth.service NetworkManager.service ModemManager.service pdx-install-vpn.service pdx-wifi.service pdx-network-labels.service cockpit.socket getty@tty1.service pdx-status-led.service pdx-touch.service pdx-keys.service pdx-low-battery.service pdx-thermal.service
 if rpm -q firewalld >/dev/null; then
     firewall-offline-cmd --add-service=cockpit
     firewall-offline-cmd --add-service=ssh

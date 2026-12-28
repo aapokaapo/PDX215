@@ -1,0 +1,46 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-2.0-only
+"""Request a normal Fedora shutdown before the battery cuts out."""
+from pathlib import Path
+import subprocess
+import time
+
+POWER = Path('/sys/class/power_supply')
+LIMIT = 3
+
+
+def read(supply, field):
+    return (POWER / ('qcom-battmgr-' + supply) / field).read_text().strip()
+
+
+def critical():
+    try:
+        percent = read('bat', 'capacity')
+        if not percent.isdecimal() or int(percent) > LIMIT:
+            return False
+        return (read('bat', 'present') == '1'
+                and read('bat', 'status') in ('Discharging', 'Not charging')
+                and read('wls', 'online') == '0'
+                and read('usb', 'online') == '0')
+    except OSError:
+        return False
+
+
+def monitor():
+    while True:
+        if not critical():
+            time.sleep(10)
+            continue
+        for _ in range(5):
+            time.sleep(2)
+            if not critical():
+                break
+        else:
+            print(f'Battery at or below {LIMIT}% without external power. Powering off.', flush=True)
+            subprocess.run(['/usr/bin/systemctl', '--no-block', 'poweroff'], check=True, timeout=10)
+            # Retry if shutdown was cancelled after the job was queued.
+            time.sleep(60)
+
+
+if __name__ == '__main__':
+    monitor()

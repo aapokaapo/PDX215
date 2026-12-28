@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-2.0-only
+[Unit]
+Description=Power off Xperia on confirmed low battery without external power
+After=pdx-thermal.service
+
+[Service]
+Type=exec
+ExecStart=/usr/local/libexec/pdx-low-battery
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -111,6 +111,14 @@ status for 45 seconds. To disable automatic indications, run
 
 The dashboard and hardware key service both read `/etc/pdx-idle.conf` through systemd. The defaults are 300 seconds before blanking and 30 seconds of dimming. Set either value to zero to disable that behavior. A nonzero blanking timeout must be at least ten seconds. Dimming starts no earlier than halfway through the timeout. A saved dashboard preference overrides these defaults.
 
+## Low battery shutdown
+
+Fedora requests a normal power-off when the battery stays at 3% or less
+for ten seconds with both USB and wireless power offline. Connecting power
+during confirmation cancels the request. Missing readings do not count.
+The service sets no wake timer. Power-on from the off state depends on
+the phone firmware. This check runs only after Fedora starts.
+
 ## Battery charge limit
 
 Open **Settings → Charge limit** on the touchscreen. The default is 80%. Choose 50–100% in five-point steps. Raising the target above 80% requires confirmation because prolonged high charge can shorten battery life. Cancel leaves the previous setting intact.
