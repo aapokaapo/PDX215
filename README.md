@@ -10,7 +10,7 @@ checkout fetches the [pinned board revision](boot/kernel.commit) automatically.
 If you already have an older checkout in `out/linux-sony-pdx215`, move it
 aside before rebuilding or set `KERNEL_DIR` to a clean checkout at the pinned revision.
 
-![Dashboard showing CPU history, memory, storage and network traffic](docs/images/overview.png)
+![Dashboard showing uptime, CPU and memory history, accelerator activity, an example Podman pod, storage and network traffic](docs/images/overview.png)
 
 *The dashboard renders these examples with simulated data. [View the portrait layouts](#dashboard) or [see the charge limit warning](fedora/README.md#battery-charge-limit).*
 
@@ -68,11 +68,11 @@ These results come from a development handset. A fresh Fedora installation needs
 
 ## Dashboard
 
-Tap the CPU card to inspect each core. Swipe to Network to compare traffic and link speed, or open Settings to adjust the display and charging. Tap the version row in Settings for [system information](fedora/README.md#settings).
+Tap CPU in the overview to inspect each core. Swipe to Network to compare traffic and link speeds or tap **Connect** to reconnect an adapter. Scroll through Settings to adjust the display and charging or open [system information](fedora/README.md#settings).
 
 | Processor details | Network interfaces | Settings |
 | --- | --- | --- |
-| ![Per-core load and clock speeds](docs/images/processor.png) | ![Ethernet and Wi-Fi with example addresses](docs/images/network.png) | ![Orientation, sensor groups, software versions, dimming and charge limit](docs/images/settings.png) |
+| ![Per-core load and clock speeds](docs/images/processor.png) | ![Active Ethernet and Wi-Fi connections with example addresses and a Connect button](docs/images/network.png) | ![Scrollable settings for language, orientation, dimming, charge limit, airplane mode and sensor groups](docs/images/settings.png) |
 
 ## Contributing
 
