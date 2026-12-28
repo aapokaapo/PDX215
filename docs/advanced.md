@@ -189,10 +189,11 @@ sudo systemctl enable --now pdx-usb-pause.timer
 sudo journalctl -u pdx-usb-pause.service -f
 ```
 
-At or above the dashboard limit, the service pauses USB input once
+Above the dashboard limit, the service pauses USB input once
 Battery Care confirms a zero charge current limit. It restores input
-below the limit. With the default 80% setting this means pausing at 80%
-and restoring at 79%. Restoring USB input lets the external source power
+at or below the limit. With the default 80% setting, USB input pauses at
+81% and returns at 80%. A 100% limit leaves USB input enabled.
+Restoring USB input lets the external source power
 the system. Battery charging has its own five-point resume margin and
 a renewable 30-minute hold. The service reads the current setting every five
 seconds during a pause, including when you change it in Settings.

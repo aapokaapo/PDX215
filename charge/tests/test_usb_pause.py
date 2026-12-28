@@ -16,7 +16,7 @@ class Pause(unittest.TestCase):
         for name in ('power', 'usb', 'bat', 'udc', 'icl', 'marker'):
             self.g[name] = base/name
         self.g['time'] = Mock()
-        self.g['battery'] = Mock(side_effect=[(82, 80), (80, 80), (79, 80)])
+        self.g['battery'] = Mock(side_effect=[(82, 80), (81, 80), (80, 80)])
         self.g['icl'].write_text('500000')
         self.g['udc'].mkdir()
         for path, text in {
@@ -81,11 +81,16 @@ class Pause(unittest.TestCase):
             with self.subTest(limit=limit):
                 below = (limit-1, limit)
                 at = (limit, limit)
-                self.g['battery'].side_effect = [below]
-                self.g['cycle']()
-                sleep.assert_not_called()
+                for sample in (below, at):
+                    self.g['battery'].side_effect = [sample]
+                    self.g['cycle']()
+                    sleep.assert_not_called()
+                    self.assertFalse(self.g['marker'].exists())
+                if limit == 100:
+                    continue
+                above = (limit+1, limit)
                 for _ in range(2):
-                    self.g['battery'].side_effect = [at, at, below]
+                    self.g['battery'].side_effect = [above, above, at]
                     self.g['cycle']()
                     sleep.assert_called_once_with(5)
                     sleep.reset_mock()

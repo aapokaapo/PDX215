@@ -70,7 +70,7 @@ def cycle():
         restore()
         return
     soc, target = battery()
-    if soc < target:
+    if soc <= target:
         return
     if not ready() or read(icl) != '500000':
         return
@@ -85,9 +85,9 @@ def cycle():
                 return
             soc, target = battery()
             if (soc, target) != previous:
-                print(f'Battery {soc}%, restore USB below {target}%')
+                print(f'Battery {soc}%, restore USB at {target}% or below')
                 previous = soc, target
-            if soc < target:
+            if soc <= target:
                 return
             time.sleep(5)
             current = int(read(usb/'current_now'))
